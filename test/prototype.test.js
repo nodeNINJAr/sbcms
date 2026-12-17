@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createApp } from '../server/index.js'
+import { analyze, sampleGeometries } from '../server/spatial.js'
+
+test('Turf calculates overlap, expansion and plot encroachment', () => {
+  const base = { approvedSetbacks: {}, actualSetbacks: {} }
+  const same = analyze({ ...base, geometry: sampleGeometries(90.39,23.76) })
+  const expanded = analyze({ ...base, geometry: sampleGeometries(90.39,23.76,3) })
+  assert.equal(same.outsideArea,0)
+  assert.equal(same.encroachmentArea,0)
+  assert.ok(Math.abs(same.approvedArea-same.overlapArea)<0.001)
+  assert.ok(expanded.outsideArea > expanded.encroachmentArea)
+  assert.ok(expanded.encroachmentArea > 0)
+  assert.ok(Math.abs(expanded.observedArea - expanded.overlapArea - expanded.outsideArea) < .001)
+  assert.ok(Math.abs(expanded.deviationPercent - expanded.outsideArea / expanded.approvedArea * 100) < .001)
+})
+
+test('buildings, roles, inspections, attachments and case transitions persist through the REST API', async t => {
+  const directory = mkdtempSync(join(tmpdir(),'sbcms-test-'))
+  const { app, store } = createApp(directory)
+  const server = app.listen(0,'127.0.0.1')
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    store.db.close()
+    rmSync(directory,{recursive:true,force:true})
+  })
+  await new Promise((resolve,reject) => server.once('listening',resolve).once('error',reject))
+  const base = 'http://127.0.0.1:' + server.address().port + '/api'
+  let cookie
+  async function request(path, method = 'GET', body, status = 200) {
+    const multipart = body instanceof FormData
+    const headers = { ...(cookie ? { Cookie:cookie } : {}), ...(body && !multipart ? { 'Content-Type':'application/json' } : {}) }
+    const response = await fetch(base + path,{ method, headers, body: multipart ? body : body ? JSON.stringify(body) : undefined })
+    assert.equal(response.status,status, method + ' ' + path + ' ' + await response.clone().text())
+    if (path === '/login') cookie = response.headers.get('set-cookie')?.split(';')[0]
+    return response.headers.get('content-type')?.includes('json') ? response.json() : response
+  }
+  const buildings = await request('/buildings')
+  assert.equal(buildings.length,30)
+  assert.equal((await request('/records/inspections')).length,60)
+  const cases = await request('/records/cases')
+  assert.equal(cases.filter(record => record.status === 'Potential deviation').length,10)
+  assert.equal(cases.filter(record => record.status === 'Confirmed violation').length,3)
+  await request('/buildings','POST',{},401)
+  await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
+  const team = await request('/users')
+  assert.equal(team.filter(user => user.role === 'Inspector').length,5)
+  const created = await request('/buildings','POST',{ ...buildings[0], name:'Test building', compliance:'Pending review', geometry:undefined },201)
+  const scope = '/buildings/' + created.id
+  assert.equal((await request(scope)).building.name,'Test building')
+  const permit = (await request(scope)).permits[0]
+  const revised = await request('/records/permits/' + permit.id,'PUT',{...permit,number:'DEMO-TEST'})
+  assert.equal((await request(scope)).building.permitNumber,revised.number)
+  const config = await request('/config')
+  const options = { stage:'Foundation & plinth', inspector:created.inspector, date:'2026-06-24', status:'Passed', observations:'Site visit complete.', checklist:Object.fromEntries(config.checklist.map(item => [item,'Pass'])) }
+  const form = new FormData()
+  form.append('record', JSON.stringify(options))
+  form.append('files',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=','base64')],{type:'image/png'}),'test.png')
+  const inspection = await request(scope + '/records/inspections','POST',form,201)
+  const evidence = (await request(scope)).evidence[0]
+  assert.equal(evidence.parentId, inspection.id)
+  assert.equal((await request('/evidence/' + evidence.id)).headers.get('content-type'),'image/png')
+  const caseRecord = { category:'Footprint expansion', status:'Potential deviation', evidence:'Compare the plans.', inspection:'Awaiting field verification', reinspection:'Not scheduled' }
+  const opened = await request(scope + '/records/cases','POST',caseRecord,201)
+  assert.equal((await request(scope)).building.compliance,'Needs review')
+  await request('/records/cases/' + opened.id,'PUT',{...opened,status:'Confirmed violation'},400)
+  const failedVisit = await request(scope + '/records/inspections','POST',{
+    ...options, status:'Failed', checklist:{...options.checklist,[config.checklist[0]]:'Concern'}
+  },201)
+  const followUp = await request(scope + '/records/inspections','POST',{
+    ...options, status:'Pending', date:'2026-07-03'
+  },201)
+  const confirmed = {
+    ...opened,status:'Confirmed violation',inspection:'Field verified',verificationId:failedVisit.id,
+    reinspectionId:followUp.id,reinspection:'Scheduled',dueDate:'2026-07-01',action:'Correct the slab edge'
+  }
+  await request('/records/cases/' + opened.id,'PUT',{...confirmed,verificationId:inspection.id},400)
+  await request('/records/cases/' + opened.id,'PUT',confirmed)
+  assert.equal((await request(scope)).building.compliance,'Confirmed violation')
+  const resolved = {...confirmed,status:'Resolved',reinspection:'Completed',action:'Site corrected'}
+  await request('/records/cases/' + opened.id,'PUT',resolved,400)
+  const completion = new FormData()
+  completion.append('record', JSON.stringify({...options,date:followUp.date}))
+  completion.append('files',form.get('files'))
+  await request('/records/inspections/' + followUp.id,'PUT',completion)
+  assert.ok((await request(scope)).evidence.some(file => file.parentId === followUp.id))
+  await request('/records/cases/' + opened.id,'PUT',resolved)
+  await request('/records/inspections/' + followUp.id,'PUT',{...options,status:'Failed',date:followUp.date},400)
+  assert.equal((await request(scope)).building.compliance,'Pending review')
+  assert.equal((await request(scope + '/analyses/ai','POST',{},201)).simulated,true)
+  assert.equal((await request(scope + '/integrations','POST',{provider:'RAJUK permit portal'},201)).simulated,true)
+  const viewer = await request('/users','POST',{name:'Test viewer',email:'viewer@example.com',role:'Viewer',password:'ViewerPass123'},201)
+  await request('/login','POST',{email:viewer.email,password:'ViewerPass123'})
+  await request('/buildings','POST',{},403)
+  assert.ok((await request(scope)).audit.length >= 7)
+})
