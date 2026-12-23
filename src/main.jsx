@@ -115,7 +115,7 @@ function App() {
     <div className="shell">
       {sidebar && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setSidebar(false)}/>}
       <aside className={'sidebar ' + (sidebar ? 'open' : '')}>
-        <a className="brand" href="#dashboard"><span className="brand-mark"><Building2 size={24}/></span><div><strong>SBCMS</strong><span>Building Compliance</span></div></a>
+        <a className="brand" href="#dashboard"><span className="brand-mark"><Building2 size={24}/></span><div><strong>SBCMS</strong><span> ( Smart Building Monitoring & Compliance System ) </span></div></a>
         <nav aria-label="Main navigation">{groups.map(([label,list]) => <div className="nav-group" key={label}><p>{label}</p>{list.map(([item,title,Icon]) => <a key={item} href={hrefFor(item)} className={module === item ? 'active' : ''} aria-current={module === item ? 'page' : undefined}><Icon size={17}/><span>{title}</span>{module === item && <ChevronRight size={14}/>}</a>)}</div>)}</nav>
         <div className="sidebar-footer"><span className="srcl-mark">SRCL</span><div><strong>Developed by SRCL</strong><small>Demonstration workspace</small></div></div>
       </aside>
