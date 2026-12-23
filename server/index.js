@@ -292,7 +292,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const directory = process.env.SBCMS_DATA ? resolve(process.env.SBCMS_DATA) : demo ? resolve(project, 'data/demo') : undefined
   const { app } = createApp(directory)
   const port = Number(process.env.PORT || (demo ? 4175 : 4174))
-  const host = process.env.HOST || '127.0.0.1'
+  const host = process.env.HOST || (process.env.RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1')
   const server = app.listen(port, host)
   server.on('listening', () => console.log('SBCMS is listening on http://' + host + ':' + server.address().port))
   server.on('error', error => { console.error(error.message); process.exitCode = 1 })
