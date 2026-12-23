@@ -238,6 +238,7 @@ export function createApp(directory = resolve(project, 'data')) {
     saveFiles(req, building.id, table, saved.id)
     return saved
   }))
+
   api.put('/records/:table/:id', access(), upload.array('files', 6), (req, res) => withFiles(req, res, () => {
     const { table, id } = req.params
     assert(writable.includes(table), 'Record type not found.', 404)
@@ -249,6 +250,7 @@ export function createApp(directory = resolve(project, 'data')) {
     saveFiles(req, previous.buildingId, table, saved.id)
     return saved
   }, 200))
+
   api.get('/evidence/:id', (req, res) => {
     const file = get('evidence', req.params.id)
     assert(file, 'Evidence not found.', 404)
@@ -265,6 +267,7 @@ export function createApp(directory = resolve(project, 'data')) {
     audit(building.id, serviceNames[type] + ' simulated', req.user, result.change)
     return result
   })))
+  
   api.post('/buildings/:id/integrations', access(true), (req, res) => res.status(201).json(transaction(() => {
     const building = buildingFor(req.params.id)
     const provider = choice(req.body.provider, providers, 'integration')
