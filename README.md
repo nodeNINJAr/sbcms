@@ -28,7 +28,7 @@ Administrators can manage users, workspace settings and simulated government che
 
 ### Private service workspace
 
-Start with `SBCMS_SERVICE_MODE=1` and point `SBCMS_DATA` to a separate directory. For the first start, set `SBCMS_ADMIN_EMAIL` and `SBCMS_ADMIN_PASSWORD` with a password of at least 12 characters. The service workspace starts with that administrator account and an empty building registry. It requires sign-in for building records, evidence, reports, and maps. Keep service mode enabled when reopening its database. Use service mode when serving a workspace on a non-loopback address.
+Start with `SBCMS_SERVICE_MODE=1` and point `SBCMS_DATA` to a separate directory. For the first start, set `SBCMS_ADMIN_EMAIL` and `SBCMS_ADMIN_PASSWORD` with a password of at least 12 characters. The service workspace starts with that administrator account and an empty building registry. It requires sign-in for building records, evidence, reports, and maps. Keep service mode enabled when reopening its database. Use service mode when serving a workspace on a non-loopback address. To publish the demo workspace instead, set `SBCMS_PUBLIC_DEMO=1` and leave service mode off; anyone with the URL can then sign in with the demo accounts above.
 
 ## Submit and approve an inspection
 
