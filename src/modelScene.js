@@ -1,5 +1,15 @@
 import * as THREE from 'three'
 
+export function modelViewports(width, height, split) {
+  if (!split) return [[0, 0, width, height]]
+  if (width <= 600) {
+    const lowerHeight = Math.floor(height / 2)
+    return [[0, lowerHeight, width, height - lowerHeight], [0, 0, width, lowerHeight]]
+  }
+  const leftWidth = Math.floor(width / 2)
+  return [[0, 0, leftWidth, height], [leftWidth, 0, width - leftWidth, height]]
+}
+
 export function projectPoint([lng, lat], building) {
   return [
     (lng - building.lng) * 111320 * Math.cos(building.lat * Math.PI / 180),
@@ -256,7 +266,7 @@ function addRooftopDetails(group, outer, building, height) {
   group.add(plinth)
 }
 
-export function addProceduralBuilding(group, feature, building, height, floors, { envelope = false, tint = 'observed' } = {}) {
+export function addProceduralBuilding(group, feature, building, height, floors, { envelope = false, tint = 'observed', roofDetails = true } = {}) {
   const polys = polygonFeatures(feature)
   if (!polys.length || !height) return
   const floorHeight = floors > 0 ? height / floors : 3.2
@@ -302,14 +312,15 @@ export function addProceduralBuilding(group, feature, building, height, floors, 
     mesh.receiveShadow = !envelope
     group.add(mesh)
 
+    const approved = tint === 'approved'
     const edges = new THREE.LineSegments(
       new THREE.EdgesGeometry(volume, 22),
-      new THREE.LineBasicMaterial({ color: envelope ? 0x624bc2 : 0x2f4d47, transparent: true, opacity: envelope ? 0.72 : 0.4 })
+      new THREE.LineBasicMaterial({ color: approved ? 0x624bc2 : 0x2f4d47, transparent: true, opacity: envelope ? 0.72 : 0.4 })
     )
     group.add(edges)
 
-    addFloorLines(group, [outer, ...holes], building, height, floors, envelope ? 0x7b66cc : 0x26453f, envelope ? 0.38 : 0.32)
-    if (!envelope && height >= 3) addRooftopDetails(group, outer, building, height)
+    addFloorLines(group, [outer, ...holes], building, height, floors, approved ? 0x7b66cc : 0x26453f, envelope ? 0.38 : 0.32)
+    if (!envelope && roofDetails && height >= 3) addRooftopDetails(group, outer, building, height)
   })
 }
 
@@ -415,7 +426,7 @@ export function addPlotContext(group, building) {
   group.add(arrowGroup)
 }
 
-export function createGroundMapPlane(building, radius = 90) {
+export function createGroundMapPlane(building, onChange, radius = 90) {
   const z = 18
   const lat = building.lat
   const lng = building.lng
@@ -451,13 +462,18 @@ export function createGroundMapPlane(building, radius = 90) {
   loader.load(
     url,
     tex => {
+      if (!plane.parent) {
+        tex.dispose()
+        return
+      }
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = 4
       mat.map = tex
       mat.needsUpdate = true
+      onChange()
     },
     undefined,
-    () => { plane.visible = false }
+    () => { plane.visible = false; onChange() }
   )
   return plane
 }

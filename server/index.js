@@ -7,13 +7,16 @@ import { randomUUID, randomBytes } from 'node:crypto'
 import { openStore, collections, roles, hash, verify } from './store.js'
 import { analyze } from './spatial.js'
 import { categories, checklist } from './demo.js'
-import { simulateAnalysis, simulateIntegration, serviceNames, providers } from './services.js'
-import { assert, buildingValues, choice, string, recordValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
+import { imageryMeasurements, simulateAnalysis, simulateIntegration, serviceNames, providers } from './services.js'
+import { assert, buildingValues, choice, string, recordValues, imageryValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const publicUser = 'id, name, email, role, active'
 const writable = ['permits','plans','progress','inspections','cases']
-const fileTypes = new Set(['image/jpeg','image/png','image/webp','video/mp4','video/webm','video/quicktime','application/pdf'])
+const imageryTypes = new Set(['image/jpeg','image/png','image/webp'])
+const comparisonVideoTypes = new Set(['video/mp4','video/webm'])
+const fileTypes = new Set([...imageryTypes, ...comparisonVideoTypes, 'video/quicktime','application/pdf'])
+const captureFiles = [{ name: 'baseline', maxCount: 1 }, { name: 'current', maxCount: 1 }]
 const modelMimes = new Set(['model/gltf-binary','application/octet-stream',''])
 const publicEmbedEnabled = () => process.env.SBCMS_PUBLIC_EMBED === '1' || process.argv.includes('--embed')
 
@@ -37,10 +40,39 @@ function isValidGlb(filePath) {
   }
 }
 
+function fileHeader(file, length) {
+  const fd = openSync(file.path, 'r')
+  try {
+    const header = Buffer.alloc(length)
+    return header.subarray(0, readSync(fd, header, 0, length, 0))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function hasImageHeader(file) {
+  const header = fileHeader(file, 12)
+  if (header.length !== 12) return false
+  if (file.mimetype === 'image/jpeg') return header.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+  if (file.mimetype === 'image/png') return header.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+  return header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP'
+}
+
+function hasVideoHeader(file) {
+  const header = fileHeader(file, 64)
+  if (header.length < 12) return false
+  if (file.mimetype === 'video/mp4') return header.toString('ascii', 4, 8) === 'ftyp'
+  return header.subarray(0, 4).equals(Buffer.from('1a45dfa3', 'hex')) && header.includes('webm')
+}
+
 export function createApp(directory = resolve(project, 'data'), options = {}) {
   const publicEmbed = options.publicEmbed ?? publicEmbedEnabled()
+  const serviceMode = options.serviceMode ?? process.env.SBCMS_SERVICE_MODE === '1'
   const frameAncestors = process.env.SBCMS_FRAME_ANCESTORS || "'self'"
-  const store = openStore(directory)
+  const store = openStore(directory, {
+    serviceMode,
+    administrator: options.administrator ?? { email: process.env.SBCMS_ADMIN_EMAIL, password: process.env.SBCMS_ADMIN_PASSWORD }
+  })
   const { db, get, list, insert, update, transaction } = store
   const uploads = join(directory, 'uploads')
   mkdirSync(uploads, { recursive: true })
@@ -54,14 +86,27 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
   const api = express.Router()
   app.use('/api', api)
 
+  const storage = multer.diskStorage({ destination: uploads, filename: (_req, _file, done) => done(null, randomUUID()) })
   const upload = multer({
-    storage: multer.diskStorage({ destination: uploads, filename: (_req, _file, done) => done(null, randomUUID()) }),
+    storage,
     limits: { fileSize: 30 * 1024 * 1024, files: 6 },
     fileFilter: (_req, file, done) => done(fileTypes.has(file.mimetype) ? null : Object.assign(new Error('Use a JPEG, PNG, WebP, MP4, MOV, WebM or PDF file.'), { status: 400 }), fileTypes.has(file.mimetype))
   })
 
+  const imageryUpload = multer({
+    storage,
+    limits: { fileSize: 30 * 1024 * 1024, files: 2 },
+    fileFilter: (_req, file, done) => done(imageryTypes.has(file.mimetype) ? null : Object.assign(new Error('Use a JPEG, PNG or WebP image.'), { status: 400 }), imageryTypes.has(file.mimetype))
+  })
+
+  const videoComparisonUpload = multer({
+    storage,
+    limits: { fileSize: 120 * 1024 * 1024, files: 2 },
+    fileFilter: (_req, file, done) => done(comparisonVideoTypes.has(file.mimetype) ? null : Object.assign(new Error('Use an MP4 or WebM video.'), { status: 400 }), comparisonVideoTypes.has(file.mimetype))
+  })
+
   const modelUpload = multer({
-    storage: multer.diskStorage({ destination: uploads, filename: (_req, _file, done) => done(null, randomUUID()) }),
+    storage,
     limits: { fileSize: 60 * 1024 * 1024, files: 1 },
     fileFilter: (_req, file, done) => {
       const ok = /\.glb$/i.test(file.originalname || '') && modelMimes.has(file.mimetype)
@@ -101,18 +146,46 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     insert('audit', { buildingId, action, actor: user.name, details, date: new Date().toISOString() })
   }
 
-  function saveFiles(req, buildingId, parentType, parentId) {
-    return (req.files || []).map(file => insert('evidence', {
-      buildingId, parentType, parentId, title: req.body.title?.trim() || file.originalname,
+  const activeInspectors = () => db.prepare("SELECT id, name, email FROM users WHERE role = 'Inspector' AND active = 1 ORDER BY name, id").all()
+
+  function assignedInspector(visit) {
+    if (visit.inspectorId) return { id: visit.inspectorId, name: visit.inspector }
+    if (!visit.inspector) return null
+    const matches = db.prepare("SELECT id, name FROM users WHERE role = 'Inspector' AND active = 1 AND name = ? LIMIT 2").all(visit.inspector)
+    return matches.length === 1 ? matches[0] : null
+  }
+
+  function inspectionForReader(visit, user) {
+    if (user?.role === 'Administrator') return visit
+    if (user?.role === 'Inspector' && assignedInspector(visit)?.id === user.id) return { ...visit, assignedToMe: true }
+    const { inspectorId: _inspectorId, approval, ...record } = visit
+    if (!approval) return record
+    const decision = approval.status === 'Approved' ? approval.events?.at(-1) : undefined
+    return { ...record, approval: { status: approval.status, approvedAt: decision?.date, approvedBy: decision?.actor } }
+  }
+
+  function saveFile(file, buildingId, parentType, parentId, title = file.originalname) {
+    return insert('evidence', {
+      buildingId, parentType, parentId, title,
       kind: file.mimetype.startsWith('image/') ? 'Photo' : file.mimetype.startsWith('video/') ? 'Video' : 'Document',
       filename: file.filename, mime: file.mimetype, originalName: file.originalname, simulated: false
-    }))
+    })
+  }
+
+  function saveFiles(req, buildingId, parentType, parentId) {
+    return (req.files || []).map(file => saveFile(file, buildingId, parentType, parentId, req.body.title?.trim() || file.originalname))
+  }
+
+  function visibleRecords(table, buildingId, user) {
+    const records = list(table, buildingId)
+    return table === 'inspections' ? records.map(visit => inspectionForReader(visit, user)) : records
   }
 
   function withFiles(req, res, action, status = 201) {
     try { res.status(status).json(transaction(action)) }
     catch (error) {
-      for (const file of req.files || []) unlinkSync(file.path)
+      const files = Array.isArray(req.files) ? req.files : Object.values(req.files || {}).flat()
+      for (const file of files) unlinkSync(file.path)
       throw error
     }
   }
@@ -134,14 +207,29 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     if (req.token) db.prepare('DELETE FROM sessions WHERE id = ?').run(req.token)
     res.clearCookie('bw_session').json({ ok: true })
   })
-  api.get('/session', (req, res) => res.json(req.user || null))
+  api.get('/session', (req, res) => res.set('Cache-Control', 'private, no-store').json(req.user || null))
+  api.get('/health', (_req, res) => res.json({ ok: true }))
+  api.get('/public/map', (_req, res) => {
+    assert(!serviceMode, 'This workspace uses a private map.', 404)
+    res.json(list('buildings').map(({ id, name, lat, lng, location, compliance, geometry, plotNumber }) => ({ id, name, lat, lng, location, compliance, geometry, plotNumber })))
+  })
+  api.use((req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    assert(req.user, 'Sign in to access the workspace.', 401)
+    next()
+  })
 
-  api.get('/config', (_req, res) => res.json({
-    checklist, categories, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses,
-    permitStatuses, roles, serviceNames, providers,
-    inspectors: db.prepare("SELECT name FROM users WHERE role = 'Inspector' AND active = 1 ORDER BY name").all().map(row => row.name),
-    settings: JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'workspace'").get()?.value || '{"workspace":"Dhaka Monitoring Workspace","timezone":"Asia/Dhaka"}')
-  }))
+  api.get('/config', (req, res) => {
+    const accounts = activeInspectors()
+    res.set('Cache-Control', 'private, no-store').json({
+      checklist, categories, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses,
+      permitStatuses, roles, serviceNames, providers,
+      serviceMode,
+      inspectors: accounts.map(account => account.name),
+      ...(req.user?.role === 'Administrator' && { inspectorAccounts: accounts }),
+      settings: JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'workspace'").get()?.value || '{"workspace":"Dhaka Monitoring Workspace","timezone":"Asia/Dhaka"}')
+    })
+  })
   api.put('/settings', access(true), (req, res) => {
     const value = { workspace: string(req.body.workspace, 'Workspace name', false, 80), timezone: string(req.body.timezone, 'Timezone', false, 80) }
     try { new Intl.DateTimeFormat('en', { timeZone: value.timezone }) }
@@ -178,10 +266,6 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     res.json(db.prepare(`SELECT ${publicUser} FROM users WHERE id = ?`).get(current.id))
   })
 
-  // Minimal allow-listed feed for the read-only iframe map: no permits,
-  // inspections, cases, evidence, audit history, staff names or settings.
-  api.get('/public/map', (_req, res) => res.json(list('buildings').map(({ id, name, lat, lng, location, compliance, geometry, plotNumber }) => ({ id, name, lat, lng, location, compliance, geometry, plotNumber }))))
-
   api.get('/buildings', (_req, res) => res.json(list('buildings').sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))))
   api.post('/buildings', access(), (req, res) => res.status(201).json(transaction(() => {
     const maximum = list('buildings').reduce((max, building) => Math.max(max, Number(building.id.slice(3))), 0)
@@ -206,18 +290,93 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
   })))
   api.get('/buildings/:id', (req, res) => {
     const building = buildingFor(req.params.id)
-    res.json({ building, analysis: analyze(building), ...Object.fromEntries(collections.map(table => [table, list(table, building.id)])) })
+    const records = Object.fromEntries(collections.map(table => [table, visibleRecords(table, building.id, req.user)]))
+    res.set('Cache-Control', 'private, no-store').json({ building, analysis: analyze(building), ...records })
   })
   api.get('/buildings/:id/deviation', (req, res) => res.json(analyze(buildingFor(req.params.id))))
 
   api.get('/records/:table', (req, res) => {
     assert(collections.includes(req.params.table), 'Record type not found.', 404)
     const id = req.query.buildingId ? buildingFor(req.query.buildingId).id : undefined
-    res.json(list(req.params.table, id))
+    const records = visibleRecords(req.params.table, id, req.user)
+    if (['inspections','analyses','evidence'].includes(req.params.table)) res.set('Cache-Control', 'private, no-store')
+    res.json(records)
   })
 
+  api.get('/inspection-approvals', access(true), (_req, res) => {
+    res.set('Cache-Control', 'private, no-store').json(list('inspections').filter(visit => visit.approval?.submissionId))
+  })
+
+  api.post('/records/inspections/:id/submit', access(), (req, res) => res.json(transaction(() => {
+    const visit = get('inspections', req.params.id)
+    assert(visit, 'Inspection not found.', 404)
+    assert(req.user.role === 'Inspector' && assignedInspector(visit)?.id === req.user.id,
+      'Only the assigned inspector can submit this inspection.', 403)
+    assert(['Draft', 'Changes requested'].includes(visit.approval?.status || 'Draft'),
+      'This inspection is already submitted or approved.', 409)
+    assert(visit.status !== 'Pending', 'Record the visit outcome and checklist before submitting.')
+    const approval = {
+      status: 'Submitted', submissionId: randomUUID(), submittedById: req.user.id,
+      events: [...(visit.approval?.events || []), { status: 'Submitted', actor: req.user.name, date: new Date().toISOString() }]
+    }
+    const saved = update('inspections', visit.id, { ...visit, inspectorId: req.user.id, approval })
+    audit(visit.buildingId, 'Inspection submitted for approval', req.user, visit.stage + ' · ' + visit.id)
+    return saved
+  })))
+
+  api.post('/records/inspections/:id/review', access(true), (req, res) => res.json(transaction(() => {
+    const visit = get('inspections', req.params.id)
+    assert(visit, 'Inspection not found.', 404)
+    assert(visit.approval?.status === 'Submitted', 'Only a submitted inspection can be reviewed.', 409)
+    assert(req.body?.submissionId === visit.approval.submissionId, 'A newer submission is available. Refresh the visit before reviewing it.', 409)
+    assert(visit.approval.submittedById !== req.user.id, 'You cannot review your own submission.', 403)
+    const status = choice(req.body.decision, ['Approved', 'Changes requested'], 'inspection decision')
+    const note = string(req.body.note ?? '', 'Review note', status === 'Approved', 2000)
+    const approval = {
+      ...visit.approval, status,
+      events: [...visit.approval.events, { status, actor: req.user.name, date: new Date().toISOString(), note }]
+    }
+    const saved = update('inspections', visit.id, { ...visit, approval })
+    audit(visit.buildingId, status === 'Approved' ? 'Inspection approved' : 'Inspection returned for changes', req.user, visit.stage + ' · ' + visit.id)
+    return saved
+  })))
+
+  function inspectionAssignment(input, user, previous) {
+    const prior = previous && assignedInspector(previous)
+    if (user.role === 'Inspector') {
+      assert(!previous || prior?.id === user.id, 'Only the assigned inspector can edit this visit.', 403)
+      return { inspectorId: user.id, inspector: user.name }
+    }
+    const accounts = activeInspectors()
+    const matches = input.inspectorId ? accounts.filter(item => item.id === input.inspectorId)
+      : accounts.filter(item => item.name === input.inspector)
+    if (matches.length === 1) return { inspectorId: matches[0].id, inspector: matches[0].name }
+    if (previous && !input.inspectorId && input.inspector === previous.inspector) {
+      return { inspectorId: previous.inspectorId, inspector: previous.inspector }
+    }
+    assert(false, 'Select an active inspector for this visit.')
+  }
+
   function saveRecord(table, input, building, user, previous) {
-    const values = { ...recordValues(table, input, building, previous), buildingId: building.id }
+    assert(input && typeof input === 'object' && !Array.isArray(input), 'Enter the record details.')
+    let assignment = {}
+    if (table === 'inspections') {
+      assert(!previous || !['Submitted','Approved'].includes(previous.approval?.status),
+        'Submitted and approved inspections cannot be edited.', 409)
+      assignment = inspectionAssignment(input, user, previous)
+    }
+    const values = { ...recordValues(table, { ...input, ...assignment }, building, previous), ...assignment, buildingId: building.id }
+    if (table === 'inspections') {
+      const surveyIds = input.surveyIds === undefined ? previous?.surveyIds || [] : input.surveyIds
+      assert(Array.isArray(surveyIds) && surveyIds.every(id => typeof id === 'string'), 'Select valid survey evidence.')
+      values.surveyIds = [...new Set(surveyIds)]
+      for (const id of values.surveyIds) {
+        const survey = get('analyses', id)
+        assert(survey?.buildingId === building.id && survey.simulated === false && ['satellite', 'drone'].includes(survey.type),
+          'Select uploaded survey evidence from this building.')
+      }
+      values.approval = previous?.approval || { status: 'Draft', events: [] }
+    }
     if (table === 'cases') {
       const verification = values.verificationId && get('inspections', values.verificationId)
       const followUp = values.reinspectionId && get('inspections', values.reinspectionId)
@@ -233,9 +392,15 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
         assert(['Needs review','Failed'].includes(verification.status), 'The verification inspection must document a concern or failed check.')
         assert(values.dueDate >= verification.date, 'The corrective deadline must be on or after field verification.')
       }
+      if (values.inspection === 'Field verified') {
+        assert(verification.approval?.status === 'Approved', 'RAJUK administrator approval is required for the verification inspection.', 409)
+      }
       if (values.reinspection === 'Scheduled') assert(followUp, 'Link the scheduled follow-up inspection.')
       if (values.reinspection === 'Completed') assert(followUp && followUp.status !== 'Pending', 'Link a completed follow-up inspection.')
       if (values.status === 'Resolved') assert(followUp.status === 'Passed', 'A passed follow-up inspection is required to resolve the violation.')
+      if (values.reinspection === 'Completed') {
+        assert(followUp.approval?.status === 'Approved', 'RAJUK administrator approval is required for the follow-up inspection.', 409)
+      }
     }
     if (table === 'inspections' && previous) {
       for (const record of list('cases', building.id)) {
@@ -350,6 +515,41 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     audit(building.id, serviceNames[type] + ' simulated', req.user, result.change)
     return result
   })))
+
+  function saveCaptureReview(req, res, video = false) {
+    return withFiles(req, res, () => {
+      const building = buildingFor(req.params.id)
+      const type = video ? 'drone' : choice(req.params.type, ['satellite', 'drone'], 'imagery type')
+      const current = req.files?.current?.[0]
+      const baseline = req.files?.baseline?.[0]
+      if (video) {
+        assert(current && baseline && hasVideoHeader(current) && hasVideoHeader(baseline),
+          'Upload valid baseline and current MP4 or WebM videos.')
+      } else {
+        assert(current && hasImageHeader(current), 'Upload a valid current JPEG, PNG or WebP image.')
+        assert(type !== 'satellite' || baseline, 'Upload a baseline image for the remote sensing comparison.')
+        assert(!baseline || hasImageHeader(baseline), 'Upload a valid baseline JPEG, PNG or WebP image.')
+      }
+      const values = imageryValues(req.body || {}, type, Boolean(baseline))
+      assert(!video || !values.extent, 'Map extents apply to still imagery.')
+      const measurements = imageryMeasurements(building)
+      const id = randomUUID()
+      const currentId = saveFile(current, building.id, 'analyses', id).id
+      const baselineId = baseline ? saveFile(baseline, building.id, 'analyses', id).id : null
+      const files = video
+        ? { mediaType: 'video', currentVideoId: currentId, baselineVideoId: baselineId }
+        : { currentImageId: currentId, baselineImageId: baselineId }
+      const action = video ? 'Drone video comparison recorded' : type === 'drone' ? 'Drone survey imagery recorded' : 'Remote sensing imagery recorded'
+      audit(building.id, action, req.user, values.captureDate)
+      return insert('analyses', {
+        id, buildingId: building.id, type, simulated: false,
+        date: new Date().toISOString().slice(0, 10), ...files, ...values, ...measurements
+      })
+    })
+  }
+
+  api.post('/buildings/:id/analyses/:type/imagery', access(), imageryUpload.fields(captureFiles), (req, res) => saveCaptureReview(req, res))
+  api.post('/buildings/:id/analyses/drone/videos', access(), videoComparisonUpload.fields(captureFiles), (req, res) => saveCaptureReview(req, res, true))
   
   api.post('/buildings/:id/integrations', access(true), (req, res) => res.status(201).json(transaction(() => {
     const building = buildingFor(req.params.id)
@@ -359,7 +559,6 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     return result
   })))
 
-  api.get('/health', (_req, res) => res.json({ ok: true }))
   api.use((_req, res) => res.status(404).json({ error: 'API route not found.' }))
   const dist = resolve(project, 'dist')
   app.use(express.static(dist))
@@ -377,9 +576,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const demo = process.argv.includes('--demo')
   const directory = process.env.SBCMS_DATA ? resolve(process.env.SBCMS_DATA) : demo ? resolve(project, 'data/demo') : undefined
   const publicEmbed = publicEmbedEnabled()
-  const { app } = createApp(directory, { publicEmbed })
+  const serviceMode = process.env.SBCMS_SERVICE_MODE === '1'
   const port = Number(process.env.PORT || (demo ? 4175 : 4174))
   const host = process.env.HOST || (process.env.RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1')
+  assert(!serviceMode || !publicEmbed, 'Run the public demo map separately from the service workspace.')
+  assert(publicEmbed || serviceMode || ['127.0.0.1','localhost','::1'].includes(host),
+    'Set SBCMS_SERVICE_MODE=1 to serve the workspace on a non-loopback address.')
+  const { app } = createApp(directory, { publicEmbed, serviceMode })
   const server = app.listen(port, host)
   server.on('listening', () => {
     console.log('SBCMS is listening on http://' + host + ':' + server.address().port + (publicEmbed ? ' (read-only public map mode)' : ''))

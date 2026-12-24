@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Box, Download, Layers3, Map as MapIcon, RotateCcw, Sun, Trash2, Upload } from 'lucide-react'
+import { Box, Download, Layers3, Map as MapIcon, Maximize2, Minimize2, RotateCcw, Sun, Trash2, Upload } from 'lucide-react'
+import { area } from '@turf/turf'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
@@ -12,10 +13,17 @@ import {
   addProceduralBuilding,
   applySunState,
   createGroundMapPlane,
-  disposeObject
+  disposeObject,
+  modelViewports
 } from './modelScene'
 
 const defaultAlign = { scale: 1, rotateY: 0, offsetX: 0, offsetZ: 0 }
+const cameraViews = [
+  ['Isometric', [0.95, 0.68, 1.15]],
+  ['Top', [0, 1, 0.001]],
+  ['North', [0, 0.04, -1]],
+  ['East', [1, 0.04, 0]]
+]
 
 function formatHour(hour) {
   const h = Math.floor(hour)
@@ -26,6 +34,34 @@ function formatHour(hour) {
 function formatBytes(bytes) {
   if (!bytes) return ''
   return bytes < 1024 * 1024 ? Math.max(1, Math.round(bytes / 1024)) + ' KB' : (bytes / (1024 * 1024)).toFixed(1) + ' MB'
+}
+
+function placeCamera(state, direction, immediate = false) {
+  const { camera, orbit, target, radius, viewports } = state
+  const aspect = Math.min(...viewports.map(([, , w, h]) => w / h))
+  const verticalFov = THREE.MathUtils.degToRad(camera.fov / 2)
+  const halfFov = Math.min(verticalFov, Math.atan(Math.tan(verticalFov) * aspect))
+  const distance = radius / Math.sin(halfFov) * 1.12
+  orbit.minDistance = Math.min(8, radius * 0.35)
+  orbit.maxDistance = Math.max(420, distance * 3)
+  camera.far = Math.max(2000, distance * 6)
+  camera.updateProjectionMatrix()
+  const position = new THREE.Vector3(...direction).normalize().multiplyScalar(distance).add(target)
+  if (immediate || state.reduceMotion) {
+    state.cameraGoal = null
+    camera.position.copy(position)
+    orbit.target.copy(target)
+    orbit.update()
+  } else {
+    state.cameraGoal = { position, target: target.clone() }
+  }
+  state.invalidate()
+}
+
+function alignModel(wrapper, align) {
+  wrapper.scale.setScalar(align.scale)
+  wrapper.rotation.y = THREE.MathUtils.degToRad(align.rotateY)
+  wrapper.position.set(align.offsetX, 0, align.offsetZ)
 }
 
 function ModelUploadDialog({ building, onClose, onUploaded }) {
@@ -59,6 +95,7 @@ export default function Model({ dossier }) {
   const root = useRef(null)
   const engine = useRef(null)
   const loadedModelRef = useRef({ id: null, wrapper: null })
+  const alignRef = useRef(defaultAlign)
 
   const [mode, setMode] = useState('both')
   const [selectedModelId, setSelectedModelId] = useState(models[0]?.id || '')
@@ -70,6 +107,20 @@ export default function Model({ dossier }) {
   const [modelStatus, setModelStatus] = useState({ loading: false, error: '' })
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  alignRef.current = align
+
+  useEffect(() => {
+    if (!expanded) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = event => { if (event.key === 'Escape') setExpanded(false) }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [expanded])
 
   // Keep selected model in sync if list changes
   useEffect(() => {
@@ -109,14 +160,17 @@ export default function Model({ dossier }) {
     scene.fog = new THREE.Fog('#dce9f0', 110, 320)
 
     const pmrem = new THREE.PMREMGenerator(renderer)
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    scene.environment = envTex
+    const room = new RoomEnvironment()
+    const environment = pmrem.fromScene(room, 0.04)
+    room.dispose()
+    pmrem.dispose()
+    scene.environment = environment.texture
 
     const camera = new THREE.PerspectiveCamera(42, 1, 0.2, 2000)
     const orbit = new OrbitControls(camera, renderer.domElement)
     orbit.enableDamping = true
     orbit.dampingFactor = 0.08
-    orbit.maxPolarAngle = Math.PI / 2 - 0.03
+    orbit.maxPolarAngle = Math.PI / 2
     orbit.minDistance = 8
     orbit.maxDistance = 420
 
@@ -145,15 +199,21 @@ export default function Model({ dossier }) {
     scene.add(sun, sun.target)
 
     const contentGroup = new THREE.Group()
+    const plotGroup = new THREE.Group()
+    const approvedGroup = new THREE.Group()
+    const observedGroup = new THREE.Group()
+    const deviationGroup = new THREE.Group()
     const mapGroup = new THREE.Group()
     const uploadedGroup = new THREE.Group()
+    contentGroup.add(plotGroup, approvedGroup, observedGroup, deviationGroup)
     scene.add(mapGroup, contentGroup, uploadedGroup)
 
     const state = {
       renderer, scene, camera, orbit, hemi, sun,
-      contentGroup, mapGroup, uploadedGroup,
-      cameraGoal: null, defaultCam: { pos: new THREE.Vector3(45, 34, 48), target: new THREE.Vector3(0, 8, 0) },
-      sceneSize: 40, sceneTarget: new THREE.Vector3(0, 8, 0),
+      contentGroup, plotGroup, approvedGroup, observedGroup, deviationGroup, mapGroup, uploadedGroup,
+      cameraGoal: null, radius: 18, target: new THREE.Vector3(0, 8, 0), sceneSize: 40,
+      hour, split: false, viewports: [[0, 0, 1, 1]],
+      reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       disposed: false
     }
     engine.current = state
@@ -169,48 +229,84 @@ export default function Model({ dossier }) {
       sun.shadow.camera.updateProjectionMatrix()
       scene.fog.near = Math.max(half * 3.2, 110)
       scene.fog.far = Math.max(half * 8.5, 320)
-      applySunState(sun, scene, hemi, hour, target, size)
+      applySunState(sun, scene, hemi, state.hour, target, size)
     }
-    state.fitShadowCamera = fitShadowCamera
+    state.updateBounds = () => {
+      const bounds = new THREE.Box3().setFromObject(contentGroup)
+      if (uploadedGroup.visible) bounds.union(new THREE.Box3().setFromObject(uploadedGroup))
+      const sphere = bounds.getBoundingSphere(new THREE.Sphere())
+      const size = bounds.getSize(new THREE.Vector3())
+      state.radius = Math.max(sphere.radius, 9)
+      state.target.copy(bounds.isEmpty() ? new THREE.Vector3(0, 6, 0) : sphere.center)
+      state.sceneSize = Math.max(size.x, size.y, size.z, 18)
+      fitShadowCamera(state.target, state.sceneSize)
+    }
 
     const resize = () => {
       const { clientWidth, clientHeight } = element
       if (!clientWidth || !clientHeight) return
-      camera.aspect = clientWidth / clientHeight
-      camera.updateProjectionMatrix()
+      const wasStacked = element.dataset.comparisonLayout === 'stacked'
+      const stacked = clientWidth <= 600
+      element.dataset.comparisonLayout = stacked ? 'stacked' : 'side-by-side'
       renderer.setSize(clientWidth, clientHeight)
+      state.viewports = modelViewports(clientWidth, clientHeight, state.split)
+      if (state.split && state.framedOnce && wasStacked !== stacked) {
+        const direction = camera.position.clone().sub(orbit.target).toArray()
+        placeCamera(state, direction, true)
+      }
+      state.invalidate()
     }
+    state.resize = resize
     const observer = new ResizeObserver(resize)
-    observer.observe(element)
-    resize()
 
     // Stop camera lerp if user starts dragging
     const onStart = () => { state.cameraGoal = null }
     orbit.addEventListener('start', onStart)
 
     let rafId = 0
-    const animate = () => {
+    const render = () => {
+      rafId = 0
       if (state.disposed) return
-      rafId = requestAnimationFrame(animate)
       if (state.cameraGoal) {
-        camera.position.lerp(state.cameraGoal.pos, 0.14)
+        camera.position.lerp(state.cameraGoal.position, 0.14)
         orbit.target.lerp(state.cameraGoal.target, 0.14)
-        if (camera.position.distanceTo(state.cameraGoal.pos) < 0.15 && orbit.target.distanceTo(state.cameraGoal.target) < 0.15) {
-          camera.position.copy(state.cameraGoal.pos)
+        if (camera.position.distanceTo(state.cameraGoal.position) < 0.15 && orbit.target.distanceTo(state.cameraGoal.target) < 0.15) {
+          camera.position.copy(state.cameraGoal.position)
           orbit.target.copy(state.cameraGoal.target)
           state.cameraGoal = null
+        } else {
+          state.invalidate()
         }
       }
       orbit.update()
-      renderer.render(scene, camera)
+      renderer.setScissorTest(state.split)
+      state.viewports.forEach(([x, y, width, height], index) => {
+        renderer.setViewport(x, y, width, height)
+        if (state.split) {
+          renderer.setScissor(x, y, width, height)
+          approvedGroup.visible = index === 0
+          observedGroup.visible = index === 1
+          deviationGroup.visible = index === 1
+        }
+        camera.aspect = width / height
+        camera.updateProjectionMatrix()
+        renderer.render(scene, camera)
+      })
+      approvedGroup.visible = observedGroup.visible = deviationGroup.visible = true
     }
-    animate()
+    state.invalidate = () => {
+      if (!state.disposed && !rafId) rafId = requestAnimationFrame(render)
+    }
+    orbit.addEventListener('change', state.invalidate)
+    observer.observe(element)
+    resize()
 
     return () => {
       state.disposed = true
       cancelAnimationFrame(rafId)
       observer.disconnect()
       orbit.removeEventListener('start', onStart)
+      orbit.removeEventListener('change', state.invalidate)
       orbit.dispose()
       disposeObject(contentGroup)
       disposeObject(mapGroup)
@@ -219,8 +315,8 @@ export default function Model({ dossier }) {
       groundMat.dispose()
       grid.geometry?.dispose()
       grid.material?.dispose()
-      envTex.dispose()
-      pmrem.dispose()
+      environment.dispose()
+      sun.dispose()
       renderer.dispose()
       renderer.domElement.remove()
       engine.current = null
@@ -232,59 +328,51 @@ export default function Model({ dossier }) {
   useEffect(() => {
     const state = engine.current
     if (!state) return
-    const { contentGroup, uploadedGroup, camera, orbit } = state
+    const { contentGroup, plotGroup, approvedGroup, observedGroup, deviationGroup, uploadedGroup } = state
+    const split = mode === 'split'
+    const splitChanged = state.split !== split
+    state.split = split
     disposeObject(contentGroup)
-    contentGroup.clear()
+    for (const group of [plotGroup, approvedGroup, observedGroup, deviationGroup]) group.clear()
 
-    addPlotContext(contentGroup, building)
-    const showApproved = mode === 'both' || mode === 'approved' || mode === 'compare'
-    const showObserved = mode === 'both' || mode === 'observed'
+    addPlotContext(plotGroup, building)
+    const showApproved = split || mode === 'both' || mode === 'approved' || mode === 'compare'
+    const showObserved = split || mode === 'both' || mode === 'observed'
     if (showApproved) {
-      addProceduralBuilding(contentGroup, building.geometry.approved, building, building.approvedHeight, building.approvedFloors, {
+      addProceduralBuilding(approvedGroup, building.geometry.approved, building, building.approvedHeight, building.approvedFloors, {
         envelope: mode === 'both' || mode === 'compare',
-        tint: 'approved'
+        tint: 'approved',
+        roofDetails: !split
       })
     }
     if (showObserved) {
-      addProceduralBuilding(contentGroup, building.geometry.observed, building, building.actualHeight, building.actualFloors, {
-        envelope: false,
-        tint: 'observed'
+      addProceduralBuilding(observedGroup, building.geometry.observed, building, building.actualHeight, building.actualFloors, {
+        roofDetails: !split
       })
     }
     if (showDeviations && mode !== 'approved' && mode !== 'uploaded') {
-      addDeviationOverlay(contentGroup, analysis, building)
+      addDeviationOverlay(deviationGroup, analysis, building)
     }
 
-    uploadedGroup.visible = usesUploaded
-
-    const bounds = new THREE.Box3().setFromObject(contentGroup)
-    if (usesUploaded && loadedModelRef.current.wrapper) {
-      bounds.union(new THREE.Box3().setFromObject(uploadedGroup))
-    }
-    const sizeVec = bounds.isEmpty() ? new THREE.Vector3(30, 18, 30) : bounds.getSize(new THREE.Vector3())
-    const size = Math.max(sizeVec.x, sizeVec.y, sizeVec.z, 18)
-    const target = bounds.isEmpty() ? new THREE.Vector3(0, 6, 0) : bounds.getCenter(new THREE.Vector3())
-    target.y = Math.max(target.y * 0.72, 2)
-
-    const defaultPos = target.clone().add(new THREE.Vector3(size * 0.95, size * 0.68, size * 1.15))
-    state.sceneSize = size
-    state.sceneTarget = target
-    state.defaultCam = { pos: defaultPos, target: target.clone() }
-    state.fitShadowCamera(target, size)
-
-    if (!state.framedOnce) {
+    uploadedGroup.visible = usesUploaded && loadedModelRef.current.id === activeModel.id
+    state.updateBounds()
+    state.resize()
+    if (!state.framedOnce || splitChanged) {
+      const direction = state.framedOnce
+        ? state.camera.position.clone().sub(state.orbit.target).toArray()
+        : cameraViews[0][1]
       state.framedOnce = true
-      camera.position.copy(defaultPos)
-      orbit.target.copy(target)
-      orbit.update()
+      placeCamera(state, direction, true)
     }
-  }, [building, analysis, mode, showDeviations, usesUploaded])
+  }, [building, analysis, mode, showDeviations, usesUploaded, activeModel?.id])
 
   // Update sun / sky / shadows cleanly without rebuilding geometries.
   useEffect(() => {
     const state = engine.current
     if (!state) return
-    applySunState(state.sun, state.scene, state.hemi, hour, state.sceneTarget, state.sceneSize)
+    state.hour = hour
+    applySunState(state.sun, state.scene, state.hemi, hour, state.target, state.sceneSize)
+    state.invalidate()
   }, [hour])
 
   // Toggle optional OSM ground map tile under the plot.
@@ -294,8 +382,9 @@ export default function Model({ dossier }) {
     disposeObject(state.mapGroup)
     state.mapGroup.clear()
     if (showGroundMap) {
-      state.mapGroup.add(createGroundMapPlane(building))
+      state.mapGroup.add(createGroundMapPlane(building, state.invalidate))
     }
+    state.invalidate()
   }, [showGroundMap, building])
 
   // Load selected uploaded .glb model when in uploaded/compare mode.
@@ -308,6 +397,9 @@ export default function Model({ dossier }) {
     }
     if (loadedModelRef.current.id === activeModel.id && loadedModelRef.current.wrapper) {
       state.uploadedGroup.visible = true
+      state.updateBounds()
+      state.invalidate()
+      setModelStatus({ loading: false, error: '' })
       return
     }
 
@@ -335,29 +427,19 @@ export default function Model({ dossier }) {
         const box = new THREE.Box3().setFromObject(raw)
         if (!box.isEmpty()) {
           const center = box.getCenter(new THREE.Vector3())
-          raw.position.set(-center.x, -box.min.y, -center.z)
+          raw.position.x -= center.x
+          raw.position.y -= box.min.y
+          raw.position.z -= center.z
         }
         const wrapper = new THREE.Group()
         wrapper.add(raw)
-        wrapper.scale.setScalar(align.scale)
-        wrapper.rotation.y = align.rotateY * Math.PI / 180
-        wrapper.position.set(align.offsetX, 0, align.offsetZ)
+        alignModel(wrapper, alignRef.current)
         state.uploadedGroup.add(wrapper)
         state.uploadedGroup.visible = true
         loadedModelRef.current = { id: activeModel.id, wrapper }
 
-        const fullBounds = new THREE.Box3().setFromObject(state.uploadedGroup)
-        if (!fullBounds.isEmpty()) {
-          const sizeVec = fullBounds.getSize(new THREE.Vector3())
-          const size = Math.max(sizeVec.x, sizeVec.y, sizeVec.z, state.sceneSize)
-          const target = fullBounds.getCenter(new THREE.Vector3())
-          state.defaultCam = {
-            pos: target.clone().add(new THREE.Vector3(size * 0.95, size * 0.68, size * 1.15)),
-            target
-          }
-          state.cameraGoal = state.defaultCam
-          state.fitShadowCamera(target, size)
-        }
+        state.updateBounds()
+        placeCamera(state, cameraViews[0][1])
         setModelStatus({ loading: false, error: '' })
       },
       undefined,
@@ -370,17 +452,21 @@ export default function Model({ dossier }) {
 
   // Apply alignment changes live without reloading the .glb file.
   useEffect(() => {
+    const state = engine.current
     const wrapper = loadedModelRef.current.wrapper
-    if (!wrapper) return
-    wrapper.scale.setScalar(align.scale)
-    wrapper.rotation.y = align.rotateY * Math.PI / 180
-    wrapper.position.set(align.offsetX, 0, align.offsetZ)
+    if (!state || !wrapper) return
+    alignModel(wrapper, align)
+    state.updateBounds()
+    state.invalidate()
   }, [align])
 
-  const resetCamera = () => {
+  const setCameraView = direction => {
     const state = engine.current
-    if (!state) return
-    state.cameraGoal = { pos: state.defaultCam.pos.clone(), target: state.defaultCam.target.clone() }
+    if (state) placeCamera(state, direction)
+  }
+  const fitCurrentView = () => {
+    const state = engine.current
+    if (state) placeCamera(state, state.camera.position.clone().sub(state.orbit.target).toArray())
   }
 
   const removeModel = () => requireWrite(async () => {
@@ -391,6 +477,7 @@ export default function Model({ dossier }) {
       if (engine.current) {
         disposeObject(engine.current.uploadedGroup)
         engine.current.uploadedGroup.clear()
+        engine.current.invalidate()
       }
       loadedModelRef.current = { id: null, wrapper: null }
     } catch (failure) {
@@ -402,6 +489,7 @@ export default function Model({ dossier }) {
 
   const modeOptions = [
     ['both', 'Approved + Observed'],
+    ['split', 'Split comparison'],
     ['approved', 'Approved only'],
     ['observed', 'Observed only'],
     ...(models.length ? [['uploaded', 'Uploaded 3D (.glb)'], ['compare', 'Uploaded + Approved']] : [])
@@ -410,15 +498,24 @@ export default function Model({ dossier }) {
   const hasExcessHeight = building.actualHeight > building.approvedHeight + 0.05
   const hasOutside = analysis?.outsideArea > 0.5
   const hasEncroachment = analysis?.encroachmentArea > 0.5
+  const comparison = mode === 'split'
+  const hasObserved = Boolean(building.geometry.observed)
+  const measurements = [
+    { label: 'Height', approved: building.approvedHeight, observed: hasObserved ? building.actualHeight : null, unit: 'm' },
+    { label: 'Floors', approved: building.approvedFloors, observed: hasObserved ? building.actualFloors : null, unit: '' },
+    { label: 'Footprint', approved: analysis?.approvedArea ?? area(building.geometry.approved), observed: analysis?.observedArea, unit: 'm²' }
+  ]
+  const measurement = (value, unit) => value == null ? '—' : [format(value), unit].filter(Boolean).join(' ')
 
   return <>
     <ScopedHeading
       module="model"
       id={building.id}
       title="3D Building Visualization"
-      detail="Explore realistic massing, daylight shadows, compliance deviations, or upload your own .glb model."
+      detail="Compare approved and observed construction, inspect deviations, or view an uploaded .glb model."
       action={<button className="button primary" onClick={() => requireWrite(() => setUploadOpen(true))}><Upload size={16}/> Upload .glb</button>}
     />
+    <div className={expanded ? 'model-fullscreen' : undefined}>
     <Card
       title={building.name}
       detail="Drag to orbit · Scroll to zoom · Right-drag to pan"
@@ -430,7 +527,6 @@ export default function Model({ dossier }) {
         <button type="button" className={'button small ' + (showGroundMap ? 'active-toggle' : '')} aria-pressed={showGroundMap} onClick={() => setShowGroundMap(!showGroundMap)} title="Drape OpenStreetMap tile beneath the plot">
           <MapIcon size={14}/> Map ground
         </button>
-        <button type="button" className="icon-button" onClick={resetCamera} aria-label="Reset camera" title="Smoothly reset camera"><RotateCcw size={17}/></button>
       </div>}
     >
       <div className="model-controls">
@@ -457,25 +553,47 @@ export default function Model({ dossier }) {
         <button type="button" className="button small" onClick={() => setAlign(defaultAlign)}>Reset align</button>
       </div>}
 
+      <div className="model-camera-controls">
+        <div className="filters" role="group" aria-label="Camera views">
+          {cameraViews.map(([label, direction]) => <button key={label} type="button" className="button small" onClick={() => setCameraView(direction)} disabled={Boolean(error)}>{label}</button>)}
+          <button type="button" className="icon-button" onClick={fitCurrentView} aria-label="Fit building in view" title="Fit building in view" disabled={Boolean(error)}><RotateCcw size={16}/></button>
+        </div>
+        <button type="button" className="button small" onClick={() => setExpanded(!expanded)}>
+          {expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {expanded ? 'Exit full screen' : 'Full screen'}
+        </button>
+      </div>
+
       <div className="model-stage">
-        <div ref={root} className="model-view">{error && <Empty>{error}</Empty>}</div>
+        <div ref={root} className={'model-view' + (comparison ? ' is-comparison' : '')}>{error && <Empty>{error}</Empty>}</div>
+        {comparison && !error && <div className="model-comparison-labels">
+          <span>Approved</span>
+          <span>{hasObserved ? 'Observed' : 'Observed footprint unavailable'}</span>
+        </div>}
         {modelStatus.loading && <div className="model-overlay-status" role="status">Loading 3D model…</div>}
         {modelStatus.error && <div className="model-overlay-status is-error" role="alert">{modelStatus.error}</div>}
       </div>
 
       <div className="map-legend model-legend">
-        <span><i style={{ backgroundColor: '#7c62d9' }}/>Approved envelope</span>
-        <span><i style={{ backgroundColor: '#4c7972' }}/>Observed massing</span>
+        {mode !== 'observed' && mode !== 'uploaded' && <span><i style={{ backgroundColor: '#7c62d9' }}/>Approved {mode === 'both' || mode === 'compare' ? 'envelope' : 'massing'}</span>}
+        {hasObserved && (mode === 'both' || mode === 'observed' || comparison) && <span><i style={{ backgroundColor: '#4c7972' }}/>Observed massing</span>}
+        {usesUploaded && <span><i style={{ backgroundColor: '#586c7d' }}/>Uploaded model</span>}
         <span><i style={{ backgroundColor: '#456070' }}/>Plot boundary</span>
-        {hasOutside && <span><i style={{ backgroundColor: '#e58b24' }}/>Outside approved ({format(analysis.outsideArea)} m²)</span>}
-        {(hasEncroachment || hasExcessHeight) && <span><i style={{ backgroundColor: '#dc4545' }}/>{hasEncroachment && hasExcessHeight ? 'Encroachment / excess height' : hasEncroachment ? 'Outside plot (' + format(analysis.encroachmentArea) + ' m²)' : 'Excess height (+' + format(building.actualHeight - building.approvedHeight) + ' m)'}</span>}
+        {showDeviations && mode !== 'approved' && mode !== 'uploaded' && <>
+          {hasOutside && <span><i style={{ backgroundColor: '#e58b24' }}/>Outside approved ({format(analysis.outsideArea)} m²)</span>}
+          {hasEncroachment && <span><i style={{ backgroundColor: '#dc4545' }}/>Outside plot ({format(analysis.encroachmentArea)} m²)</span>}
+          {hasObserved && hasExcessHeight && <span><i style={{ backgroundColor: '#dc4545' }}/>Excess height (+{format(building.actualHeight - building.approvedHeight)} m)</span>}
+        </>}
       </div>
 
-      <div className="notice">
-        Approved: {format(building.approvedHeight)} m / {building.approvedFloors} floors · Observed: {building.geometry.observed ? format(building.actualHeight) + ' m / ' + building.actualFloors + ' floors' : 'Footprint unavailable'}
-        {models.length > 0 ? ' · ' + models.length + ' uploaded .glb ' + (models.length === 1 ? 'model' : 'models') : ' · Upload a .glb model from Blender, SketchUp, Revit or WebODM to view it here.'}
-      </div>
+      <dl className="model-measurements" aria-label="Approved and observed measurements">
+        {measurements.map(({ label, approved, observed, unit }) => <div key={label}>
+          <dt>{label}</dt>
+          <dd><span>Approved</span><strong>{measurement(approved, unit)}</strong></dd>
+          <dd><span>Observed</span><strong>{measurement(observed, unit)}</strong></dd>
+        </div>)}
+      </dl>
     </Card>
+    </div>
     {uploadOpen && <ModelUploadDialog building={building} onClose={() => setUploadOpen(false)} onUploaded={saved => { setSelectedModelId(saved.id); setMode('compare'); setAlign(defaultAlign) }}/>}
   </>
 }

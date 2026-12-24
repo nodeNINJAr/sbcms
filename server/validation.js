@@ -44,6 +44,29 @@ function date(value) {
   return value
 }
 
+export function imageryValues(body, type, hasBaseline) {
+  const captureDate = date(body.captureDate)
+  const baselineDate = hasBaseline ? date(body.baselineDate) : null
+  assert(!baselineDate || baselineDate <= captureDate, 'The baseline date must be on or before the current capture date.')
+  assert(hasBaseline || !body.baselineDate, 'Upload a baseline image for the baseline date.')
+  const coordinateFields = [
+    ['west', 'West longitude', -180, 180], ['south', 'South latitude', -85.05112878, 85.05112878],
+    ['east', 'East longitude', -180, 180], ['north', 'North latitude', -85.05112878, 85.05112878]
+  ]
+  const hasExtent = coordinateFields.some(([key]) => body[key] != null && body[key] !== '')
+  const extent = hasExtent ? Object.fromEntries(coordinateFields.map(([key, label, min, max]) => [
+    key, number(string(body[key] ?? '', label, false, 40), label, min, max)
+  ])) : null
+  assert(!extent || (extent.west < extent.east && extent.south < extent.north), 'Enter a west/south corner and an east/north corner with a positive extent.')
+  const height = type === 'drone' ? string(body.reportedHeight ?? '', 'Height from survey report', true, 40) : ''
+  const reportedHeight = height ? number(height, 'Height from survey report', 0, 1500) : null
+  return {
+    source: string(body.source, 'Imagery source or flight reference', false, 160),
+    captureDate, baselineDate, extent, reportedHeight,
+    notes: string(body.notes ?? '', 'Review notes', true)
+  }
+}
+
 function polygonFeature(feature, label) {
   const geometry = feature?.geometry
   assert(feature?.type === 'Feature' && ['Polygon','MultiPolygon'].includes(geometry?.type), label + ' must be a GeoJSON polygon feature.')

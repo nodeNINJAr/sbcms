@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createApp } from '../server/index.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL, rajukPlotUrl } from '../src/layers.js'
+import { modelViewports } from '../src/modelScene.js'
 import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
 test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and RAJUK boundaries', () => {
@@ -92,6 +93,41 @@ test('RAJUK plot viewer links use longitude then latitude', () => {
   assert.equal(url.searchParams.get('longlat'), '90.44,23.85')
 })
 
+test('3D comparison divides one canvas without leaving uncovered pixels', () => {
+  assert.deepEqual(modelViewports(1001, 541, false), [[0, 0, 1001, 541]])
+  assert.deepEqual(modelViewports(1001, 541, true), [[0, 0, 500, 541], [500, 0, 501, 541]])
+  assert.deepEqual(modelViewports(391, 621, true), [[0, 310, 391, 311], [0, 0, 391, 310]])
+})
+
+test('service workspace starts without demo records or a public map and reopens with its administrator', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'sbcms-service-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  assert.throws(() => createApp(directory, { serviceMode: true }), /SBCMS_ADMIN_EMAIL/)
+  const credentials = { email: 'administrator@example.test', password: 'test-service-password-2026' }
+  const initial = createApp(directory, { serviceMode: true, administrator: credentials })
+  initial.store.db.close()
+  assert.throws(() => createApp(directory, { serviceMode: false }), /SBCMS_SERVICE_MODE=1/)
+  const { app, store } = createApp(directory, { serviceMode: true })
+  const server = app.listen(0, '127.0.0.1')
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    store.db.close()
+  })
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject))
+  const base = 'http://127.0.0.1:' + server.address().port + '/api'
+  const login = body => fetch(base + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  assert.equal((await login({ email: 'admin@sbcms.demo', password: 'SBCMS2025!' })).status, 401)
+  assert.equal((await fetch(base + '/public/map')).status, 404)
+  const signedIn = await login(credentials)
+  assert.equal(signedIn.status, 200)
+  const headers = { Cookie: signedIn.headers.get('set-cookie').split(';')[0] }
+  const buildings = await (await fetch(base + '/buildings', { headers })).json()
+  assert.deepEqual(buildings, [])
+  const users = await (await fetch(base + '/users', { headers })).json()
+  assert.equal(users.length, 1)
+  assert.equal(users[0].role, 'Administrator')
+})
+
 test('Turf calculates overlap, expansion and plot encroachment', () => {
   const base = { approvedSetbacks: {}, actualSetbacks: {} }
   const same = analyze({ ...base, geometry: sampleGeometries(90.39,23.76) })
@@ -103,6 +139,185 @@ test('Turf calculates overlap, expansion and plot encroachment', () => {
   assert.ok(expanded.encroachmentArea > 0)
   assert.ok(Math.abs(expanded.observedArea - expanded.overlapArea - expanded.outsideArea) < .001)
   assert.ok(Math.abs(expanded.deviationPercent - expanded.outsideArea / expanded.approvedArea * 100) < .001)
+})
+
+test('the assigned inspector submits and the administrator returns or approves a specific submission', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'sbcms-approvals-'))
+  const { app, store } = createApp(directory)
+  const server = app.listen(0, '127.0.0.1')
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    store.db.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject))
+  const api = 'http://127.0.0.1:' + server.address().port + '/api'
+  async function request(path, { cookie, method = 'GET', body, status = 200 } = {}) {
+    const response = await fetch(api + path, {
+      method, headers: { ...(cookie && { Cookie: cookie }), ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body)
+    })
+    const data = await response.json()
+    assert.equal(response.status, status, method + ' ' + path + ': ' + JSON.stringify(data))
+    return { data, cookie: response.headers.get('set-cookie')?.split(';')[0] }
+  }
+  const signIn = email => request('/login', { method: 'POST', body: { email, password: 'SBCMS2025!' } })
+  const admin = await signIn('admin@sbcms.demo')
+  const inspector = await signIn('inspector1@sbcms.demo')
+  const other = await signIn('inspector2@sbcms.demo')
+  const scope = '/buildings/BW-001'
+  const { data: config } = await request('/config', admin)
+  assert.ok(config.inspectorAccounts.some(account => account.id === inspector.data.id))
+  await request('/config', { status: 401 })
+  const survey = store.insert('analyses', { buildingId: 'BW-001', type: 'drone', simulated: false, source: 'Survey package' })
+  const otherSurvey = store.insert('analyses', { buildingId: 'BW-002', type: 'drone', simulated: false, source: 'Other building survey' })
+  const simulation = store.insert('analyses', { buildingId: 'BW-001', type: 'drone', simulated: true })
+  const visitFields = {
+    stage: 'Foundation & plinth', date: '2026-12-24', inspector: inspector.data.name,
+    checklist: Object.fromEntries(config.checklist.map(item => [item, 'Pass']))
+  }
+  const { data: visit } = await request(scope + '/records/inspections', {
+    ...admin, method: 'POST', status: 201,
+    body: { ...visitFields, status: 'Pending', inspectorId: inspector.data.id, approval: { status: 'Approved' } }
+  })
+  assert.equal(visit.approval.status, 'Draft')
+  const path = '/records/inspections/' + visit.id
+  const submit = session => request(path + '/submit', { ...session, method: 'POST' })
+  await request('/inspection-approvals', { status: 401 })
+  await request('/inspection-approvals', { ...inspector, status: 403 })
+  await request(path + '/submit', { ...inspector, method: 'POST', status: 400 })
+  await request(path + '/submit', { ...other, method: 'POST', status: 403 })
+  await request(path, { ...other, method: 'PUT', status: 403, body: { ...visitFields, status: 'Passed' } })
+  await request(path, { ...inspector, method: 'PUT', status: 400, body: { ...visitFields, status: 'Failed', surveyIds: [otherSurvey.id, simulation.id] } })
+  const { data: edited } = await request(path, {
+    ...inspector, method: 'PUT', body: { ...visitFields, status: 'Failed', inspector: other.data.name, surveyIds: [survey.id, survey.id] }
+  })
+  assert.equal(edited.inspector, inspector.data.name)
+  assert.equal(edited.inspectorId, inspector.data.id)
+  assert.deepEqual(edited.surveyIds, [survey.id])
+  const { data: first } = await submit(inspector)
+  assert.equal(first.approval.status, 'Submitted')
+  const review = (session, decision, submissionId, status = 200, note) => request(path + '/review', {
+    ...session, method: 'POST', status, body: { decision, submissionId, note }
+  })
+  const { data: queue } = await request('/inspection-approvals', admin)
+  assert.ok(queue.some(item => item.id === visit.id && item.approval.status === 'Submitted'))
+  await request(path, { ...inspector, method: 'PUT', status: 409, body: edited })
+  await review(inspector, 'Approved', first.approval.submissionId, 403)
+  await review(admin, 'Changes requested', first.approval.submissionId, 400)
+  const { data: returned } = await review(admin, 'Changes requested', first.approval.submissionId, 200, 'Add the slab edge measurement.')
+  assert.equal(returned.approval.status, 'Changes requested')
+  const { data: ownDossier } = await request(scope, inspector)
+  assert.equal(ownDossier.inspections.find(item => item.id === visit.id).approval.events.at(-1).note, 'Add the slab edge measurement.')
+  await request('/records/inspections?buildingId=BW-001', { status: 401 })
+  const { data: records } = await request('/records/inspections?buildingId=BW-001', other)
+  assert.deepEqual(records.find(item => item.id === visit.id).approval, { status: 'Changes requested' })
+  await request(path, { ...inspector, method: 'PUT', body: { ...visitFields, status: 'Failed', observations: 'Slab edge measurement added.' } })
+  const { data: second } = await submit(inspector)
+  await review(admin, 'Approved', first.approval.submissionId, 409)
+  const { data: approved } = await review(admin, 'Approved', second.approval.submissionId)
+  assert.equal(approved.status, 'Failed')
+  assert.deepEqual(approved.surveyIds, [survey.id])
+  assert.deepEqual(approved.approval.events.map(event => event.status), ['Submitted', 'Changes requested', 'Submitted', 'Approved'])
+  await request(path, { ...admin, method: 'PUT', body: { ...visitFields, status: 'Passed' }, status: 409 })
+  await review(admin, 'Approved', second.approval.submissionId, 409)
+  const { data: final } = await request(scope, admin)
+  assert.ok(final.audit.some(item => item.action === 'Inspection approved' && item.details.includes(visit.id)))
+  assert.ok(final.inspections.some(item => !item.approval && item.inspector === inspector.data.name))
+  const { data: finalForOther } = await request(scope, other)
+  const stamp = finalForOther.inspections.find(item => item.id === visit.id).approval
+  assert.equal(stamp.approvedBy, admin.data.name)
+  assert.ok(stamp.approvedAt)
+  assert.equal(stamp.events, undefined)
+})
+
+test('analysis reviews store site imagery and video, validate uploads, and require a session to read media', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'sbcms-imagery-'))
+  const { app, store } = createApp(directory)
+  const server = app.listen(0, '127.0.0.1')
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    store.db.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject))
+  const base = 'http://127.0.0.1:' + server.address().port + '/api'
+  const session = await fetch(base + '/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'inspector1@sbcms.demo', password: 'SBCMS2025!' })
+  })
+  assert.equal(session.status, 200)
+  const headers = { Cookie: session.headers.get('set-cookie').split(';')[0] }
+  const building = base + '/buildings/BW-003'
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=', 'base64')
+  const image = new Blob([png], { type: 'image/png' })
+  const uploadedCount = () => readdirSync(join(directory, 'uploads')).length
+  const fields = { source: 'Site survey', captureDate: '2026-12-24', notes: 'Checked the east slab.' }
+  function form(values = {}, baseline = false, current = image) {
+    const payload = new FormData()
+    for (const [key, value] of Object.entries({ ...fields, ...values })) payload.append(key, value)
+    payload.append('current', current, 'latest.png')
+    if (baseline) payload.append('baseline', image, 'baseline.png')
+    return payload
+  }
+  const upload = (type, body, authenticated = true) => fetch(building + '/analyses/' + type + '/imagery', {
+    method: 'POST', headers: authenticated ? headers : undefined, body
+  })
+  assert.equal((await upload('drone', form(), false)).status, 401)
+  assert.equal((await upload('satellite', form())).status, 400)
+  assert.equal((await upload('satellite', form({ baselineDate: '2026-12-25' }, true))).status, 400)
+  assert.equal((await upload('drone', form({ west: '90.42' }))).status, 400)
+  assert.equal((await upload('drone', form({}, false, new Blob(['not an image'], { type: 'image/png' })))).status, 400)
+  assert.equal(uploadedCount(), 0)
+  const satellite = await upload('satellite', form({ baselineDate: '2026-11-10' }, true))
+  assert.equal(satellite.status, 201)
+  const comparison = await satellite.json()
+  assert.ok(comparison.currentImageId && comparison.baselineImageId && comparison.footprint.outsideArea > 0)
+  assert.equal(comparison.simulated, false)
+  const drone = await upload('drone', form({ reportedHeight: '21.4', west: '90.42', south: '23.78', east: '90.43', north: '23.79' }))
+  assert.equal(drone.status, 201)
+  const flight = await drone.json()
+  assert.equal(flight.reportedHeight, 21.4)
+  assert.deepEqual(flight.extent, { west: 90.42, south: 23.78, east: 90.43, north: 23.79 })
+  assert.equal(flight.baselineImageId, null)
+  assert.equal(uploadedCount(), 3)
+  const site = await fetch(building, { headers }).then(response => response.json())
+  assert.ok(site.analyses.some(item => item.id === flight.id && item.currentImageId === flight.currentImageId))
+  assert.ok(site.evidence.some(item => item.parentId === flight.id && item.id === flight.currentImageId))
+  assert.equal((await fetch(building)).status, 401)
+  assert.equal((await fetch(base + '/evidence/' + flight.currentImageId)).status, 401)
+  const downloaded = await fetch(base + '/evidence/' + flight.currentImageId, { headers })
+  assert.equal(downloaded.status, 200)
+  assert.equal(downloaded.headers.get('content-type'), 'image/png')
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png)
+
+  const webm = Buffer.concat([Buffer.from('1a45dfa387428284', 'hex'), Buffer.from('webm')])
+  const videos = (both, blob = new Blob([webm], { type: 'video/webm' })) => {
+    const payload = new FormData()
+    for (const [key, value] of Object.entries({ ...fields, baselineDate: '2026-11-10' })) payload.append(key, value)
+    payload.append('current', blob, 'current.webm')
+    if (both) payload.append('baseline', blob, 'baseline.webm')
+    return payload
+  }
+  const videoRoute = building + '/analyses/drone/videos'
+  assert.equal((await fetch(videoRoute, { method: 'POST', body: videos(true) })).status, 401)
+  assert.equal((await fetch(videoRoute, { method: 'POST', headers, body: videos(false) })).status, 400)
+  assert.equal((await fetch(videoRoute, { method: 'POST', headers, body: videos(true, new Blob(['wrong'], { type: 'video/webm' })) })).status, 400)
+  assert.equal(uploadedCount(), 3)
+  const videoResponse = await fetch(videoRoute, { method: 'POST', headers, body: videos(true) })
+  assert.equal(videoResponse.status, 201)
+  const videoReview = await videoResponse.json()
+  assert.equal(videoReview.mediaType, 'video')
+  assert.ok(videoReview.baselineVideoId && videoReview.currentVideoId)
+  assert.notEqual(videoReview.baselineVideoId, videoReview.currentVideoId)
+  assert.equal(videoReview.extent, null)
+  assert.equal(uploadedCount(), 5)
+  const videoEvidence = base + '/evidence/' + videoReview.currentVideoId
+  assert.equal((await fetch(videoEvidence)).status, 401)
+  const range = await fetch(videoEvidence, { headers: { ...headers, Range: 'bytes=0-3' } })
+  assert.equal(range.status, 206)
+  assert.equal(range.headers.get('content-type'), 'video/webm')
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), webm.subarray(0, 4))
 })
 
 test('buildings, roles, inspections, attachments and case transitions persist through the REST API', async t => {
@@ -125,9 +340,13 @@ test('buildings, roles, inspections, attachments and case transitions persist th
     if (path === '/login') cookie = response.headers.get('set-cookie')?.split(';')[0]
     return response.headers.get('content-type')?.includes('json') ? response.json() : response
   }
+  const publicSites = await request('/public/map')
+  await request('/buildings','GET',undefined,401)
+  await request('/records/inspections','GET',undefined,401)
+  await request('/buildings','POST',{},401)
+  await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
   const buildings = await request('/buildings')
   assert.equal(buildings.length,30)
-  const publicSites = await request('/public/map')
   const publicSite = publicSites.find(site => site.id === buildings[0].id)
   assert.equal(publicSite.plotNumber, buildings[0].plotNumber)
   assert.deepEqual(Object.keys(publicSite).sort(), ['compliance', 'geometry', 'id', 'lat', 'lng', 'location', 'name', 'plotNumber'])
@@ -136,8 +355,6 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const cases = await request('/records/cases')
   assert.equal(cases.filter(record => record.status === 'Potential deviation').length,10)
   assert.equal(cases.filter(record => record.status === 'Confirmed violation').length,3)
-  await request('/buildings','POST',{},401)
-  await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
   const team = await request('/users')
   assert.equal(team.filter(user => user.role === 'Inspector').length,5)
   const created = await request('/buildings','POST',{ ...buildings[0], name:'Test building', compliance:'Pending review', geometry:undefined },201)
@@ -155,6 +372,8 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const evidence = (await request(scope)).evidence[0]
   assert.equal(evidence.parentId, inspection.id)
   assert.equal((await request('/evidence/' + evidence.id)).headers.get('content-type'),'image/png')
+  const guest = await fetch(base + '/evidence/' + evidence.id)
+  assert.equal(guest.status,401)
   const caseRecord = { category:'Footprint expansion', status:'Potential deviation', evidence:'Compare the plans.', inspection:'Awaiting field verification', reinspection:'Not scheduled' }
   const opened = await request(scope + '/records/cases','POST',caseRecord,201)
   assert.equal((await request(scope)).building.compliance,'Needs review')
@@ -170,6 +389,15 @@ test('buildings, roles, inspections, attachments and case transitions persist th
     reinspectionId:followUp.id,reinspection:'Scheduled',dueDate:'2026-07-01',action:'Correct the slab edge'
   }
   await request('/records/cases/' + opened.id,'PUT',{...confirmed,verificationId:inspection.id},400)
+  await request('/records/cases/' + opened.id,'PUT',confirmed,409)
+  const approveAsAdmin = async visit => {
+    const email = config.inspectorAccounts.find(account => account.id === visit.inspectorId).email
+    await request('/login','POST',{ email,password:'SBCMS2025!' })
+    const submission = await request('/records/inspections/' + visit.id + '/submit','POST',{})
+    await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
+    return request('/records/inspections/' + visit.id + '/review','POST',{ submissionId: submission.approval.submissionId, decision: 'Approved' })
+  }
+  await approveAsAdmin(failedVisit)
   await request('/records/cases/' + opened.id,'PUT',confirmed)
   assert.equal((await request(scope)).building.compliance,'Confirmed violation')
   const resolved = {...confirmed,status:'Resolved',reinspection:'Completed',action:'Site corrected'}
@@ -179,8 +407,10 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   completion.append('files',form.get('files'))
   await request('/records/inspections/' + followUp.id,'PUT',completion)
   assert.ok((await request(scope)).evidence.some(file => file.parentId === followUp.id))
+  await request('/records/cases/' + opened.id,'PUT',resolved,409)
+  await approveAsAdmin(followUp)
   await request('/records/cases/' + opened.id,'PUT',resolved)
-  await request('/records/inspections/' + followUp.id,'PUT',{...options,status:'Failed',date:followUp.date},400)
+  await request('/records/inspections/' + followUp.id,'PUT',{...options,status:'Failed',date:followUp.date},409)
   assert.equal((await request(scope)).building.compliance,'Pending review')
   assert.equal((await request(scope + '/analyses/ai','POST',{},201)).simulated,true)
   assert.equal((await request(scope + '/integrations','POST',{provider:'RAJUK permit portal'},201)).simulated,true)

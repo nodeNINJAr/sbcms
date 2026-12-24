@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { CircleAlert, Play, Plus, Radar, ScanLine, ShieldCheck } from 'lucide-react'
-import { Badge, BuildingLink, Card, Empty, Table, dateLabel, format, useMutation } from './core'
+import { useMemo, useRef, useState } from 'react'
+import { CircleAlert, Download, Play, Plus, Radar, ScanLine, ShieldCheck, Upload } from 'lucide-react'
+import { Badge, BuildingLink, Card, Editor, Empty, Field, NotesField, Table, TextField, dateLabel, format, useApp, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import BuildingMap, { MapLegend } from './Map'
+import DroneVideoComparison from './DroneVideoComparison'
 
 export function Comparison({ analysis, interactive = true }) {
   const [exceptions, setExceptions] = useState(false)
@@ -69,62 +70,206 @@ export function Deviation({ dossier }) {
   </>
 }
 
-function FootprintOverlay({ building, observed }) {
-  const source = observed ? building.geometry.observed : building.geometry.approved
-  if (!source) return null
-  const geometry = source.geometry
-  const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates
-  const plot = building.geometry.plot.geometry
-  const points = (plot.type === 'Polygon' ? [plot.coordinates] : plot.coordinates).flat(2)
-  const xs = points.map(p => p[0])
-  const ys = points.map(p => p[1])
-  const xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...ys), ymax = Math.max(...ys)
-  return <svg className="footprint-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path fillRule="evenodd" d={polygons.flatMap(polygon => polygon.map(ring => ring.map(([x,y], i) => (i ? 'L' : 'M') + (32 + 36 * (x-xmin)/(xmax-xmin)) + ',' + (66 - 32 * (y-ymin)/(ymax-ymin))).join(' ') + 'Z')).join(' ')} fill={observed ? '#eeba4b45' : '#53d8a643'} stroke={observed ? '#ffd774' : '#69ecc0'} strokeWidth=".6"/></svg>
-}
-
-function Imagery({ building }) {
-  const [split, setSplit] = useState(52)
-  const [overlay, setOverlay] = useState(true)
-  return <div className="imagery-pad"><div className="imagery">
-    <div className="imagery-layer before"><img src="/aerial.webp" alt="Simulated aerial view before construction change"/>{overlay && <FootprintOverlay building={building}/>}</div>
-    <div className="imagery-layer after" style={{clipPath:'inset(0 0 0 ' + split + '%)'}}><img src="/aerial-after.webp" alt="Simulated aerial view after construction change"/>{overlay && <FootprintOverlay building={building} observed/>}</div>
-    <span className="image-time left">BEFORE · SIMULATED</span><span className="image-time right">AFTER · SIMULATED</span>
-    <div className="image-divider" style={{left:split + '%'}}><i>↔</i></div>
-    <input className="image-slider" type="range" min="0" max="100" value={split} onChange={e => setSplit(e.target.value)} aria-label="Before and after image comparison"/>
-  </div><label className="table-filter"><input type="checkbox" checked={overlay} onChange={e => setOverlay(e.target.checked)}/> Show footprint overlays</label></div>
-}
-
 const analysisModules = {
-  remote: ['satellite','Remote Sensing Monitoring','Compare simulated before and after imagery alongside stored footprints.'],
-  drone: ['drone','Drone Survey Analysis','Simulate an orthomosaic survey and review the recorded height comparison.'],
-  ai: ['ai','AI Change Detection','Run a simulated detector against stored footprint geometry.']
+  remote: ['satellite', 'Remote Sensing Monitoring', 'Compare dated satellite or aerial captures with approved and observed site footprints.'],
+  drone: ['drone', 'Drone Survey Analysis', 'Compare flight video or orthomosaics and review recorded survey measurements.'],
+  ai: ['ai', 'AI Change Detection', 'Run a simulated detector against stored footprint geometry.']
 }
 
-export function AnalysisService({ module, dossier }) {
-  const { building, analyses, analysis } = dossier
-  const { requireWrite, save } = useMutation()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [type, title, description] = analysisModules[module]
-  const records = analyses.filter(item => item.type === type)
-  const last = records[0]
-  const run = () => requireWrite(async () => {
-    setBusy(true)
-    setError('')
-    try { await save('/buildings/' + building.id + '/analyses/' + type, 'POST', {}, 'Simulation recorded') }
-    catch (failure) { setError(failure.message) }
-    finally { setBusy(false) }
-  })
+const evidenceUrl = id => '/api/evidence/' + encodeURIComponent(id)
+const imageTypes = 'image/jpeg,image/png,image/webp'
+const videoTypes = 'video/mp4,video/webm,.mp4,.webm'
+const demoCaptures = [
+  { label: 'Demo baseline', url: '/aerial.webp' },
+  { label: 'Demo follow-up', url: '/aerial-after.webp' }
+]
+const extentFields = [
+  ['west', 'West longitude', -180, 180], ['south', 'South latitude', -85.05112878, 85.05112878],
+  ['east', 'East longitude', -180, 180], ['north', 'North latitude', -85.05112878, 85.05112878]
+]
+
+function ImageryUpload({ building, type, video, onClose, onSaved }) {
+  const { save } = useMutation()
+  const drone = type === 'drone'
+  const bothRequired = video || !drone
+  const accept = video ? videoTypes : imageTypes
+  return <Editor title={video ? 'Add video comparison' : drone ? 'Add drone survey' : 'Add imagery review'}
+    label={video ? 'Save video comparison' : 'Save imagery'} onClose={onClose} onSave={async fields => {
+    const saved = await save('/buildings/' + building.id + '/analyses/' + type + (video ? '/videos' : '/imagery'), 'POST',
+      fields, video ? 'Video comparison saved' : 'Imagery saved')
+    onSaved(saved.id)
+  }}>
+    <div className="wide notice">{video ? 'Upload two MP4 or WebM clips up to 120 MB each. Playback starts at the beginning of both clips.' : 'Upload JPEG, PNG, or WebP images up to 30 MB each. Use aligned captures for a swipe comparison.'}</div>
+    <TextField name="source" label={drone ? 'Survey source or flight reference' : 'Imagery source or reference'} maxLength={160} wide/>
+    <TextField name="captureDate" label="Current capture date" type="date"/>
+    <Field label={video ? 'Current video' : drone ? 'Current orthomosaic' : 'Current image'}><input type="file" name="current" accept={accept} required/></Field>
+    <TextField name="baselineDate" label="Baseline capture date" type="date" required={bothRequired}/>
+    <Field label={video ? 'Baseline video' : drone ? 'Baseline orthomosaic (optional)' : 'Baseline image'}><input type="file" name="baseline" accept={accept} required={bothRequired}/></Field>
+    {drone && <TextField name="reportedHeight" label="Height from survey report (m)" type="number" step="any" min="0" max="1500" required={false}/>}
+    <NotesField name="notes" label="Review notes"/>
+    {!video && <details className="wide survey-coordinates">
+      <summary>Current image map extent (optional)</summary>
+      <p>Enter the bounding coordinates of a north-up image in WGS84 decimal degrees to place it on the site map.</p>
+      <div>{extentFields.map(([name, label, min, max]) => <TextField key={name} name={name} label={label} type="number" step="any" min={min} max={max} required={false}/>)}</div>
+    </details>}
+  </Editor>
+}
+
+function CaptureImage({ capture }) {
+  const [failed, setFailed] = useState(false)
+  return failed ? <span className="imagery-unavailable" role="status">Image unavailable</span>
+    : <img src={capture.url} alt={capture.label} onError={() => setFailed(true)}/>
+}
+
+function Imagery({ captures }) {
+  const [split, setSplit] = useState(50)
+  const [view, setView] = useState(captures.length === 2 ? 'swipe' : 'current')
+  const before = captures.length === 2 ? captures[0] : null
+  const current = captures.at(-1)
+  const layers = view === 'side' ? captures : [current]
+  return <div className="imagery-pad">
+    {before && <div className="imagery-tools">
+      <div className="segmented" role="group" aria-label="Imagery comparison mode">
+        {[['swipe', 'Swipe'], ['side', 'Side by side'], ['current', 'Current image']].map(([key, label]) =>
+          <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>
+        )}
+      </div>
+      {view === 'swipe' && <button type="button" className="button small" onClick={() => setSplit(50)}>Reset divider</button>}
+    </div>}
+    {view === 'swipe' ? <div className="imagery">
+      <div className="imagery-layer"><CaptureImage capture={before}/></div>
+      <div className="imagery-layer" style={{ clipPath: 'inset(0 0 0 ' + split + '%)' }}><CaptureImage capture={current}/></div>
+      <span className="image-time left">{before.label}</span><span className="image-time right">{current.label}</span>
+      <div className="image-divider" style={{ left: split + '%' }} aria-hidden="true"><i>↔</i></div>
+      <input className="image-slider" type="range" min="0" max="100" value={split} onChange={event => setSplit(Number(event.target.value))} aria-label="Before and after image comparison"/>
+    </div> : <div className={view === 'side' ? 'imagery-pair' : undefined}>
+      {layers.map(capture => <figure className="imagery" key={capture.url}>
+        <div className="imagery-layer"><CaptureImage capture={capture}/></div>
+        <figcaption className="image-time left">{capture.label}</figcaption>
+      </figure>)}
+    </div>}
+  </div>
+}
+
+function SurveyHeights({ approved, recorded, reported }) {
+  const difference = reported == null ? null : reported - approved
+  return <div className="spatial-numbers survey-heights">{[
+    ['Approved height', approved], ['Recorded site height', recorded],
+    ['Height from survey report', reported], ['Survey vs approved', difference]
+  ].map(([label, value]) => <div key={label}>
+    <small>{label}</small><strong>{value == null ? '—' : <>{label === 'Survey vs approved' && value > 0 ? '+' : ''}{format(value)} <span>m</span></>}</strong>
+  </div>)}</div>
+}
+
+function ImageryWorkspace({ type, dossier, record }) {
+  const { building, analysis } = dossier
+  const [showSurveyImage, setShowSurveyImage] = useState(true)
+  const uploaded = record?.simulated === false
+  const video = record?.mediaType === 'video'
+  const baselineId = video ? record.baselineVideoId : record?.baselineImageId
+  const currentId = video ? record.currentVideoId : record?.currentImageId
+  const captures = uploaded ? [
+    baselineId && { label: 'Baseline · ' + dateLabel(record.baselineDate), url: evidenceUrl(baselineId) },
+    { label: 'Current · ' + dateLabel(record.captureDate), url: evidenceUrl(currentId) }
+  ].filter(Boolean) : demoCaptures
+  const surveyImage = useMemo(() => uploaded && !video && record.extent && showSurveyImage
+    ? { extent: record.extent, url: evidenceUrl(currentId) } : null, [uploaded, video, record, currentId, showSurveyImage])
+  const footprint = uploaded ? record.footprint : analysis
+  const title = video ? 'Drone Video Comparison' : type === 'drone' ? 'Drone Imagery' : 'Imagery Comparison'
+
   return <>
-    <ScopedHeading title={title} detail={description} id={building.id} module={module} action={<button className="button primary" disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>}/>
-    {error && <p className="error" role="alert">{error}</p>}
-    <div className="notice bottom-gap">Simulated service · Imagery is illustrative and shared across demo sites. Review findings in the field before confirming a violation.</div>
-    {type !== 'ai' && <Card title={type === 'satellite' ? 'Before and After' : 'Illustrative Orthomosaic'} detail={building.name} action={<BuildingLink buildingId={building.id}/>}><Imagery building={building}/></Card>}
-    <Card className="section-gap" title="Latest Result" detail={last ? last.notes : 'Run the simulation to create a result.'}>
-      {last ? <div className="pad result-panel"><Radar size={24}/><div><strong>{last.change}</strong><p>{last.outsideArea != null ? format(last.outsideArea) + ' m² outside the approved footprint. ' : ''}{last.height != null ? 'Recorded height: ' + format(last.height) + ' m. ' : ''}{last.confidence != null ? 'Simulated confidence: ' + format(last.confidence * 100) + '%.' : ''}</p></div><Badge>Simulated</Badge></div> : <Empty>No simulation runs for this building.</Empty>}
-      {analysis && <div className="pad"><a className="button" href={'#deviation/' + building.id}><ScanLine size={16}/> Inspect footprint comparison</a></div>}
+    <Card title={title} detail={uploaded ? record.source : building.name} action={<div className="filters">
+      <Badge>{video ? 'Uploaded videos' : uploaded ? 'Uploaded imagery' : 'Demonstration imagery'}</Badge>
+      {video && <a className="button small" href={evidenceUrl(baselineId) + '?download=1'}><Download size={14}/> Baseline video</a>}
+      {uploaded && <a className="button small" href={evidenceUrl(currentId) + '?download=1'}><Download size={14}/> {video ? 'Current video' : 'Download current image'}</a>}
+    </div>}>
+      {!uploaded && <div className="notice">These sample images are shared across demo sites. Upload captures for this building to begin a site-specific review.</div>}
+      {video ? <DroneVideoComparison captures={captures}/> : <Imagery captures={captures}/>}
+      {uploaded && record.notes && <div className="survey-notes"><h3>Review notes</h3><p>{record.notes}</p></div>}
     </Card>
-    <Card className="section-gap" title="Run History"><Table rows={records} columns={[[ 'Date', r => dateLabel(r.date) ],[ 'Finding', r => r.change ],[ 'Outside area', r => r.outsideArea == null ? '—' : format(r.outsideArea) + ' m²' ],[ 'Source', () => <Badge>Simulated</Badge> ]]}/></Card>
+    <Card className="section-gap" title="Recorded Site Measurements"
+      detail={uploaded ? 'Recorded values when the review was saved' : 'Current values from the building dossier'}
+      action={<a className="button small" href={'#deviation/' + building.id}><ScanLine size={14}/> Review deviations</a>}>
+      {type === 'drone' && <SurveyHeights approved={uploaded ? record.approvedHeight : building.approvedHeight}
+        recorded={uploaded ? record.recordedHeight : building.actualHeight} reported={uploaded ? record.reportedHeight : null}/>}
+      {footprint ? <><SpatialNumbers analysis={footprint}/><FootprintBreakdown analysis={footprint}/></>
+        : <Empty>An observed footprint is needed to calculate footprint changes.</Empty>}
+    </Card>
+    <Card className="section-gap" title="Site Footprints" detail="Current approved and observed outlines from the building dossier"
+      action={uploaded && !video && record.extent && <label className="survey-overlay-toggle">
+        <input type="checkbox" checked={showSurveyImage} onChange={event => setShowSurveyImage(event.target.checked)}/> Show uploaded image on map
+      </label>}>
+      <BuildingMap buildings={[building]} selected={building} technical analysis={analysis} surveyImage={surveyImage} controls/>
+      <MapLegend technical/>
+      {uploaded && !video && record.extent && <p className="method">The image overlay uses the WGS84 extent supplied at upload.</p>}
+    </Card>
   </>
 }
 
+export function AnalysisService({ module, dossier, query }) {
+  const { building, analyses, analysis } = dossier
+  const { user } = useApp()
+  const { requireWrite, save } = useMutation()
+  const workspace = useRef(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [uploadMode, setUploadMode] = useState(null)
+  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(query).get('review') || '')
+  const [type, title, description] = analysisModules[module]
+  const records = analyses.filter(item => item.type === type && (item.simulated !== false || user))
+  const imagery = type !== 'ai'
+  const selected = records.find(item => item.id === selectedId) || records[0]
+  const run = () => requireWrite(async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await save('/buildings/' + building.id + '/analyses/' + type, 'POST', {}, 'Simulation recorded')
+      setSelectedId(result.id)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setBusy(false)
+    }
+  })
+
+  return <>
+    <ScopedHeading title={title} detail={description} id={building.id} module={module} action={<>
+      <button className={'button' + (imagery ? '' : ' primary')} disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>
+      {imagery && <button className={'button' + (type === 'drone' ? '' : ' primary')} onClick={() => requireWrite(() => setUploadMode('image'))}>
+        <Upload size={16}/> {type === 'drone' ? 'Add drone survey' : 'Add imagery review'}
+      </button>}
+      {type === 'drone' && <button className="button primary" onClick={() => requireWrite(() => setUploadMode('video'))}>
+        <Upload size={16}/> Add video comparison
+      </button>}
+    </>}/>
+    {error && <p className="error" role="alert">{error}</p>}
+    {imagery && selected?.simulated && <div className="notice bottom-gap" role="status">Simulation result: {selected.change}. {selected.notes}</div>}
+    {imagery ? <div ref={workspace} className="imagery-workspace">
+      <ImageryWorkspace key={selected?.id || 'demo'} type={type} dossier={dossier} record={selected}/>
+    </div> : <>
+      <div className="notice bottom-gap">Simulated service. Review findings in the field before confirming a violation.</div>
+      <Card title="Latest Result" detail={selected?.notes || 'Run the simulation to create a result.'}>
+        {selected ? <div className="pad result-panel"><Radar size={24}/><div><strong>{selected.change}</strong><p>{selected.outsideArea != null ? format(selected.outsideArea) + ' m² outside the approved footprint. ' : ''}{selected.confidence != null ? 'Simulated confidence: ' + format(selected.confidence * 100) + '%.' : ''}</p></div><Badge>Simulated</Badge></div>
+          : <Empty>No simulation runs for this building.</Empty>}
+        {analysis && <div className="pad"><a className="button" href={'#deviation/' + building.id}><ScanLine size={16}/> Inspect footprint comparison</a></div>}
+      </Card>
+    </>}
+    <Card className="section-gap" title={imagery ? 'Review History' : 'Run History'} action={<BuildingLink buildingId={building.id}/>}>
+      <Table rows={records} empty={imagery ? 'No imagery reviews or simulations for this building.' : 'No simulation runs for this building.'} columns={[
+        ['Recorded', item => dateLabel(item.date)],
+        ['Source', item => item.source || 'Simulation'],
+        ['Finding / capture', item => item.captureDate ? dateLabel(item.captureDate) : item.change],
+        ['Outside approval', item => {
+          const area = item.footprint?.outsideArea ?? item.outsideArea
+          return area == null ? '—' : format(area) + ' m²'
+        }],
+        ['Type', item => <Badge>{item.simulated ? 'Simulated' : item.mediaType === 'video' ? 'Video comparison' : 'Uploaded imagery'}</Badge>],
+        ...(imagery ? [['Review', item => <button type="button" className="button small" aria-pressed={selected?.id === item.id} onClick={() => {
+          setSelectedId(item.id)
+          workspace.current?.scrollIntoView({ block: 'start' })
+        }}>{selected?.id === item.id ? 'Viewing' : 'View review'}</button>]] : [])
+      ]}/>
+    </Card>
+    {uploadMode && <ImageryUpload building={building} type={type} video={uploadMode === 'video'} onClose={() => setUploadMode(null)} onSaved={setSelectedId}/>}
+  </>
+}

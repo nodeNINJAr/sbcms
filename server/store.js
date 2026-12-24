@@ -7,7 +7,7 @@ import { seed } from './demo.js'
 export const collections = ['permits','plans','progress','inspections','evidence','cases','analyses','integrations','audit']
 export const roles = ['Administrator','Inspector','Viewer']
 
-export function openStore(directory) {
+export function openStore(directory, { serviceMode = false, administrator } = {}) {
   mkdirSync(directory, { recursive: true })
   const db = new DatabaseSync(join(directory, 'sbcms.sqlite'))
   db.exec(`
@@ -67,7 +67,30 @@ export function openStore(directory) {
     }
   }
 
-  seed(db, insert, createUser)
+  try {
+    const config = db.prepare('SELECT value FROM settings WHERE key = ?')
+    const serviceDatabase = config.get('workspace_mode')?.value === 'service'
+    if (serviceMode) {
+      if (config.get('seeded')) throw new Error('Use a separate SBCMS_DATA directory for the service workspace.')
+      if (!serviceDatabase) {
+        const email = administrator?.email?.trim().toLowerCase()
+        const password = administrator?.password?.trim()
+        if (!email || email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !password || password.length < 12 || password.length > 200) {
+          throw new Error('Set SBCMS_ADMIN_EMAIL and an SBCMS_ADMIN_PASSWORD of at least 12 characters to create the service workspace.')
+        }
+        transaction(() => {
+          createUser({ name: 'RAJUK Administrator', email, password, role: 'Administrator' })
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('workspace_mode', 'service')
+        })
+      }
+    } else {
+      if (serviceDatabase) throw new Error('Set SBCMS_SERVICE_MODE=1 to open this service workspace.')
+      seed(db, insert, createUser)
+    }
+  } catch (error) {
+    db.close()
+    throw error
+  }
   return { db, insert, update, list, get, createUser, transaction }
 }
 

@@ -24,7 +24,7 @@ export default function BuildingMap({
   buildings = [], selected, technical = false, analysis, compact = false, controls = false,
   plots = [], selectedPlotId = '', boundaryFeature = null, inspectPoint = null,
   onInspectPoint, onRsPlotPoint, fitPlotsKey = '', rajukRequest = null, showDossierLinks = true,
-  onRajukPlotPoint, rajukPlotPoint, rajukPlotViewer, expanded = false, onExpandedChange, expandedDetails
+  onRajukPlotPoint, rajukPlotPoint, rajukPlotViewer, surveyImage, expanded = false, onExpandedChange, expandedDetails
 }) {
   const element = useRef(null)
   const map = useRef(null)
@@ -36,6 +36,7 @@ export default function BuildingMap({
   const plotsRef = useRef(plots)
   plotsRef.current = plots
   const [tileError, setTileError] = useState(false)
+  const [surveyImageError, setSurveyImageError] = useState(false)
   const [rajukErrors, setRajukErrors] = useState({})
   const [zoom, setZoom] = useState(12)
   const [measure, setMeasure] = useState('')
@@ -69,6 +70,8 @@ export default function BuildingMap({
     // Render RAJUK cached raster overlays above OSM base tiles (200) and below vector footprints (400) / markers (600).
     instance.createPane('rajuk')
     instance.getPane('rajuk').style.zIndex = 250
+    instance.createPane('surveyImagery')
+    instance.getPane('surveyImagery').style.zIndex = 245
     instance.createPane('parcels')
     instance.getPane('parcels').style.zIndex = 410
     districts.forEach(([label, lat, lng]) => L.marker([lat, lng], {
@@ -97,6 +100,19 @@ export default function BuildingMap({
       map.current.fitBounds(coords, { padding: [24, 21], maxZoom: 12, animate: false })
     } else map.current.setView(center, 12, { animate: false })
   }, [selected?.id, selected?.lat, selected?.lng, technical, positions])
+
+  useEffect(() => {
+    setSurveyImageError(false)
+    if (!surveyImage) return
+    const instance = map.current
+    const { west, south, east, north } = surveyImage.extent
+    const bounds = [[south, west], [north, east]]
+    const overlay = L.imageOverlay(surveyImage.url, bounds, {
+      pane: 'surveyImagery', opacity: 0.74, alt: 'Uploaded current survey image'
+    }).on('error', () => setSurveyImageError(true)).addTo(instance)
+    instance.fitBounds(bounds, { padding: [30, 30], maxZoom: 21, animate: false })
+    return () => overlay.remove().off()
+  }, [surveyImage])
 
   useEffect(() => {
     const group = layers.current.clearLayers()
@@ -310,6 +326,7 @@ export default function BuildingMap({
 
   const statusMessages = [
     tileError && 'OpenStreetMap unavailable · locality labels only',
+    surveyImageError && 'Uploaded image unavailable on the map',
     failedRajuk.length > 0 && 'RAJUK layer unavailable: ' + failedRajuk.map(l => l.shortLabel).join(', ')
   ].filter(Boolean)
 

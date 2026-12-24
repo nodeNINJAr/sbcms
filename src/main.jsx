@@ -1,10 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, Bell, Box, Building2, ChevronDown, ChevronRight, ClipboardCheck, FileCheck2, Files, FileText, FolderOpen, Layers3, LayoutDashboard, LogIn, Map, Menu, Plug, Radar, ScanLine, Search, Settings as SettingsIcon, ShieldCheck, Sparkles, Users as UsersIcon, X } from 'lucide-react'
-import { AppContext, Editor, Loading, TextField, api, useApp, useLoad } from './core'
+import { AppContext, Editor, Loading, TextField, api, roleLabel, useApp, useLoad } from './core'
 import Dashboard from './Dashboard'
 import { GIS, Registry } from './Buildings'
-import Records, { ComplianceOverview, InspectionQueue } from './Records'
+import Records, { ComplianceOverview, InspectionApprovals, InspectionQueue } from './Records'
 import { AnalysisService, Deviation } from './Analysis'
 import { Integrations, Reports, Settings, Users } from './Admin'
 import './style.css'
@@ -16,7 +16,7 @@ const groups = [
   ['ANALYSIS', [['remote','Remote Sensing',Radar],['deviation','Deviation Analysis',ScanLine],['compliance','Compliance',ShieldCheck],['reports','Reports',FileText]]],
   ['BUILDING RECORDS', [['permits','Permits',FileCheck2],['plans','Approved Plans',Files],['progress','Construction Progress',Activity],['evidence','Evidence Library',FolderOpen]]],
   ['SIMULATION & 3D', [['drone','Drone Analysis',Layers3],['ai','AI Detection',Sparkles],['model','3D Visualization',Box]]],
-  ['ADMINISTRATION', [['integrations','Integrations',Plug],['users','User Management',UsersIcon],['settings','Settings',SettingsIcon]]]
+  ['ADMINISTRATION', [['inspection-approvals','Inspection Approvals',ShieldCheck],['integrations','Integrations',Plug],['users','User Management',UsersIcon],['settings','Settings',SettingsIcon]]]
 ]
 const paths = groups.flatMap(([, list]) => list)
 const contextual = new Set(['gis','inspections','remote','deviation','compliance','reports','permits','plans','progress','evidence','drone','ai','model','integrations'])
@@ -29,9 +29,8 @@ const readRoute = () => {
 
 function Login({ onClose, onLogin }) {
   return <Editor title="Sign in to SBCMS" onClose={onClose} label="Sign in" onSave={async fields => onLogin(await api('/login',{ method:'POST', body:Object.fromEntries(fields) }))}>
-    <div className="wide notice">Demo administrator credentials are prefilled. Use the demo account to try editing, uploads and user management.</div>
-    <TextField name="email" label="Email" type="email" autoComplete="username" record={{email:'admin@sbcms.demo'}} wide/>
-    <TextField name="password" label="Password" type="password" autoComplete="current-password" record={{password:'SBCMS2025!'}} wide/>
+    <TextField name="email" label="Email" type="email" autoComplete="username" wide/>
+    <TextField name="password" label="Password" type="password" autoComplete="current-password" wide/>
   </Editor>
 }
 
@@ -45,12 +44,13 @@ function Body({ module, id, recordId, query }) {
   if (module === 'gis') return <GIS id={id}/>
   if (module === 'compliance' && !id) return <ComplianceOverview query={query}/>
   if (module === 'inspections' && !id) return <InspectionQueue query={query}/>
+  if (module === 'inspection-approvals') return <InspectionApprovals/>
   if (module === 'users') return <Users/>
   if (module === 'settings') return <Settings/>
   if (!record.data) return <Loading error={record.error || (!selected ? 'Register a building first.' : null)}/>
   const dossier = record.data
   if (module === 'deviation') return <Deviation dossier={dossier}/>
-  if (['remote','drone','ai'].includes(module)) return <AnalysisService key={module} module={module} dossier={dossier}/>
+  if (['remote','drone','ai'].includes(module)) return <AnalysisService key={module} module={module} dossier={dossier} query={query}/>
   if (module === 'model') return <Suspense fallback={<Loading/>}><Model dossier={dossier}/></Suspense>
   if (module === 'reports') return <Reports dossier={dossier}/>
   if (module === 'integrations') return <Integrations dossier={dossier}/>
@@ -58,11 +58,39 @@ function Body({ module, id, recordId, query }) {
 }
 
 function App() {
+  const [user,setUser] = useState(undefined)
+  const [login,setLogin] = useState(false)
+  const [sessionError,setSessionError] = useState('')
+  useEffect(() => {
+    let active = true
+    api('/session').then(profile => { if (active) setUser(profile) }, error => {
+      if (active) { setSessionError(error.message); setUser(null) }
+    })
+    const expire = () => setUser(null)
+    window.addEventListener('sbcms-session-expired', expire)
+    return () => {
+      active = false
+      window.removeEventListener('sbcms-session-expired', expire)
+    }
+  }, [])
+
+  if (user === undefined) return <Loading/>
+  if (user) return <Workspace key={user.id} user={user} onLogout={() => setUser(null)}/>
+  return <main className="workspace-entry">
+    <section className="card">
+      <Building2 size={26}/>
+      <h1>SBCMS</h1>
+      <p>Sign in to access the building inspection workspace.</p>
+      {sessionError && <p className="error" role="alert">{sessionError}</p>}
+      <button type="button" className="button primary" onClick={() => setLogin(true)}><LogIn size={16}/> Sign in</button>
+    </section>
+    {login && <Login onClose={() => setLogin(false)} onLogin={profile => { setSessionError(''); setUser(profile) }}/>}
+  </main>
+}
+
+function Workspace({ user, onLogout }) {
   const [[path,id,recordId,query],setRoute] = useState(readRoute)
   const [version,setVersion] = useState(0)
-  const [user,setUser] = useState(null)
-  const [login,setLogin] = useState(false)
-  const [afterLogin,setAfterLogin] = useState(null)
   const [toast,setToast] = useState('')
   const [sidebar,setSidebar] = useState(false)
   const [search,setSearch] = useState('')
@@ -84,7 +112,6 @@ function App() {
       window.scrollTo(0,0)
     }
     window.addEventListener('hashchange',handle)
-    api('/session').then(setUser).catch(() => {})
     return () => window.removeEventListener('hashchange',handle)
   },[])
   useEffect(() => {
@@ -94,46 +121,35 @@ function App() {
   },[toast])
   const reload = useCallback(() => setVersion(value => value + 1),[])
   const requireWrite = (callback, admin = false) => {
-    if (!user) { setAfterLogin(() => ({ callback, admin })); setLogin(true); return }
     if (user.role === 'Viewer' || (admin && user.role !== 'Administrator')) { setToast('Your account does not have permission for this action.'); return }
     callback()
-  }
-  const signIn = next => {
-    setUser(next)
-    if (afterLogin && next.role !== 'Viewer' && (!afterLogin.admin || next.role === 'Administrator')) {
-      // Open pending editors with the new session; writes authenticate on the server.
-      afterLogin.callback()
-    }
-    setAfterLogin(null)
-    setToast('Signed in as ' + next.name)
   }
   const selectedId = contextual.has(module) && !['gis','compliance','inspections'].includes(module) ? (id || (buildings.data?.some(b => b.id === buildingContext) ? buildingContext : undefined)) : id
   const hrefFor = item => '#' + item + (contextual.has(item) && !['inspections','compliance'].includes(item) && buildingContext ? '/' + buildingContext : '')
   const matches = search.trim() ? (buildings.data || []).filter(b => [b.name,b.id,b.location,b.permitNumber].join(' ').toLowerCase().includes(search.trim().toLowerCase())).slice(0,6) : []
-  const initials = user ? user.name.split(' ').slice(0,2).map(word => word[0]).join('') : 'SR'
+  const initials = user.name.split(' ').slice(0,2).map(word => word[0]).join('')
   return <AppContext.Provider value={{buildings:buildings.data || [],config:config.data,version,user,reload,notify:setToast,requireWrite}}>
     <div className="shell">
       {sidebar && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setSidebar(false)}/>}
       <aside className={'sidebar ' + (sidebar ? 'open' : '')}>
         <a className="brand" href="#dashboard"><span className="brand-mark"><Building2 size={24}/></span><div><strong>SBCMS</strong><span> ( Smart Building Monitoring & Compliance System ) </span></div></a>
-        <nav aria-label="Main navigation">{groups.map(([label,list]) => <div className="nav-group" key={label}><p>{label}</p>{list.map(([item,title,Icon]) => <a key={item} href={hrefFor(item)} className={module === item ? 'active' : ''} aria-current={module === item ? 'page' : undefined}><Icon size={17}/><span>{title}</span>{module === item && <ChevronRight size={14}/>}</a>)}</div>)}</nav>
-        <div className="sidebar-footer"><span className="srcl-mark">SRCL</span><div><strong>Developed by SRCL</strong><small>Demonstration workspace</small></div></div>
+        <nav aria-label="Main navigation">{groups.map(([label,list]) => <div className="nav-group" key={label}><p>{label}</p>{list.filter(([item]) => item !== 'inspection-approvals' || user?.role === 'Administrator').map(([item,title,Icon]) => <a key={item} href={hrefFor(item)} className={module === item ? 'active' : ''} aria-current={module === item ? 'page' : undefined}><Icon size={17}/><span>{title}</span>{module === item && <ChevronRight size={14}/>}</a>)}</div>)}</nav>
+        <div className="sidebar-footer"><span className="srcl-mark">SRCL</span><div><strong>Developed by SRCL</strong><small>{config.data?.serviceMode ? 'Service workspace' : 'Demonstration workspace'}</small></div></div>
       </aside>
       <div className="workspace">
         <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setSidebar(true)}><Menu size={23}/></button><div className="breadcrumbs"><a href="#dashboard">Workspace</a><ChevronRight size={14}/><strong>{routes[module]}</strong></div>
         <div className="top-actions">
           <div className="global-search"><label className="search"><Search size={17}/><input aria-label="Search all buildings" value={search} onChange={e => { setSearch(e.target.value); setProfile(false); setAlerts(false) }} placeholder="Search buildings…" onKeyDown={e => { if(e.key === 'Escape') setSearch(''); if(e.key === 'Enter' && matches[0]) location.hash = 'registry/' + matches[0].id }}/></label>
           {search && <div className="dropdown search-results">{matches.length ? matches.map(b => <a href={'#registry/' + b.id} key={b.id}><strong>{b.name}</strong><small>{b.id} · {b.location}</small></a>) : <p>No matching buildings</p>}</div>}</div>
-          <span className="prototype-tag"><i/> PROTOTYPE</span>
+          <span className="prototype-tag"><i/> {config.data?.serviceMode ? 'SERVICE' : 'PROTOTYPE'}</span>
           <div className="top-popover"><button className="icon-button notification" aria-expanded={alerts} aria-label="Compliance notifications" onClick={() => { setAlerts(!alerts); setProfile(false); setSearch('') }}><Bell size={19}/></button>{alerts && <div className="dropdown profile-menu"><p>Compliance notifications</p><a href="#compliance"><ShieldCheck size={16}/> Review building cases</a></div>}</div>
-          <div className="top-popover"><button className="account" onClick={() => { setProfile(!profile); setAlerts(false); setSearch('') }} aria-expanded={profile}><span className="avatar">{initials}</span><span className="account-label"><strong>{user?.name || 'SRCL Workspace'}</strong><small>{user?.role || 'Demo access'}</small></span><ChevronDown size={15}/></button>
-          {profile && <div className="dropdown profile-menu">{user ? <button onClick={async () => { try { await api('/logout',{method:'POST'});setUser(null);setProfile(false);setToast('Signed out') } catch (error) { setToast(error.message) } }}>Sign out</button> : <button onClick={() => { setProfile(false);setLogin(true) }}><LogIn size={16}/> Sign in</button>}</div>}</div>
+          <div className="top-popover"><button className="account" onClick={() => { setProfile(!profile); setAlerts(false); setSearch('') }} aria-expanded={profile}><span className="avatar">{initials}</span><span className="account-label"><strong>{user.name}</strong><small>{roleLabel(user.role)}</small></span><ChevronDown size={15}/></button>
+          {profile && <div className="dropdown profile-menu"><button onClick={async () => { try { await api('/logout',{method:'POST'});onLogout() } catch (error) { setToast(error.message) } }}>Sign out</button></div>}</div>
         </div></header>
         <main className="content" id="main-content">{buildings.data && config.data ? <Body key={module + ':' + (id || '') + ':' + (recordId || '') + ':' + query} query={query} module={module} id={selectedId} recordId={recordId}/> : <Loading error={buildings.error || config.error}/>}</main>
-        <footer className="footer"><span>Sustainable Research &amp; Consultancy Limited (SRCL)</span><span>Demonstration prototype · No official RAJUK affiliation</span></footer>
+        <footer className="footer"><span>Sustainable Research &amp; Consultancy Limited (SRCL)</span><span>{config.data?.serviceMode ? 'Private service workspace' : 'Demonstration prototype · No official RAJUK affiliation'}</span></footer>
       </div>
     </div>
-    {login && <Login onClose={() => {setLogin(false);setAfterLogin(null)}} onLogin={signIn}/>}
     {toast && <div className="toast" role="status">{toast}<button className="icon-button" aria-label="Dismiss message" onClick={() => setToast('')}><X size={17}/></button></div>}
   </AppContext.Provider>
 }

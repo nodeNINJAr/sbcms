@@ -69,7 +69,7 @@ export function Registry({ id, query }) {
       ]],
       ['Imagery, models and reporting', [
         ['remote','Compare imagery',Radar,analyses.filter(r => r.type === 'satellite').length + ' satellite runs','blue'],
-        ['drone','Review drone surveys',Layers3,analyses.filter(r => r.type === 'drone').length + ' simulated surveys','violet'],
+        ['drone','Review drone surveys',Layers3,analyses.filter(r => r.type === 'drone').length + ' survey records','violet'],
         ['ai','Review AI findings',ScanLine,analyses.filter(r => r.type === 'ai').length + ' simulated runs','violet'],
         ['model','Explore 3D model',Box,'Approved and observed massing','green'],
         ['reports','Print building report',FileText,'Inspection and compliance summary','green'],

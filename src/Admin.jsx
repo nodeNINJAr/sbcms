@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { Download, Pencil, Play, Plus, Printer } from 'lucide-react'
-import { Badge, BuildingLink, Card, Editor, Field, Loading, PageHeading, Select, SelectField, Table, TextField, api, dateLabel, format, useApp, useLoad, useMutation } from './core'
+import { Badge, BuildingLink, Card, Editor, Field, Loading, PageHeading, Select, SelectField, Table, TextField, api, dateLabel, format, roleLabel, useApp, useLoad, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
-import { Comparison, SpatialNumbers } from './Analysis'
-import { CaseDeadline, EvidenceFiles, caseReference } from './Records'
+import { CaseDeadline, EvidenceFiles, InspectionSurveyEvidence, approvedInspection, caseReference } from './Records'
 import { RAJUK_MASTERPLAN_URL } from './layers'
 
 export function Integrations({ dossier }) {
@@ -39,14 +38,14 @@ export function Users() {
   return <>
     <PageHeading title="User Management" detail="Manage administrator, inspector and viewer accounts." action={<button className="button primary" onClick={() => requireWrite(() => setEdit({ role:'Inspector' }), true)}><Plus size={16}/> Add user</button>}/>
     <Card title="Workspace Accounts">
-      {user?.role !== 'Administrator' ? <div className="notice">Administrator access is required to view or manage accounts.</div> : data.data ? <Table rows={data.data} columns={[[ 'Name', r => r.name ],[ 'Email', r => r.email ],[ 'Role', r => r.role ],[ 'Status', r => <Badge>{r.active ? 'Active' : 'Inactive'}</Badge> ],[ 'Edit', r => <button className="icon-button" aria-label={'Edit ' + r.name} onClick={() => setEdit(r)}><Pencil size={16}/></button> ]]}/> : <Loading error={data.error}/>}
+      {user?.role !== 'Administrator' ? <div className="notice">Administrator access is required to view or manage accounts.</div> : data.data ? <Table rows={data.data} columns={[[ 'Name', r => r.name ],[ 'Email', r => r.email ],[ 'Role', r => roleLabel(r.role) ],[ 'Status', r => <Badge>{r.active ? 'Active' : 'Inactive'}</Badge> ],[ 'Edit', r => <button className="icon-button" aria-label={'Edit ' + r.name} onClick={() => setEdit(r)}><Pencil size={16}/></button> ]]}/> : <Loading error={data.error}/>}
     </Card>
     {edit && <Editor title={edit.id ? 'Edit account' : 'Create account'} onClose={() => setEdit(null)} onSave={fields => {
       const values = Object.fromEntries(fields)
       values.active = values.active !== 'inactive'
       return save('/users' + (edit.id ? '/' + edit.id : ''), edit.id ? 'PUT' : 'POST', values, 'Account saved')
     }}>
-      <TextField name="name" label="Full name" record={edit}/><TextField name="email" label="Email" type="email" record={edit}/><SelectField name="role" label="Role" record={edit} options={config.roles}/>
+      <TextField name="name" label="Full name" record={edit}/><TextField name="email" label="Email" type="email" record={edit}/><SelectField name="role" label="Role" record={edit} options={config.roles.map(role => [role, roleLabel(role)])}/>
       <TextField name="password" label={edit.id ? 'New password (optional)' : 'Password'} type="password" autoComplete="new-password" required={!edit.id} minLength={8}/>
       {edit.id && <SelectField name="active" label="Account status" options={[[ 'active','Active' ],[ 'inactive','Inactive' ]]} record={{active:edit.active ? 'active' : 'inactive'}}/>}
     </Editor>}
@@ -66,28 +65,46 @@ export function Settings() {
 }
 
 export function Reports({ dossier }) {
-  const { building, analysis, inspections, cases, permits, evidence } = dossier
+  const { config } = useApp()
+  const { building, inspections, cases, permits, evidence, analyses } = dossier
   const [kind, setKind] = useState('combined')
-  const completed = inspections.filter(r => r.status !== 'Pending')
-  const findings = cases.filter(r => ['Potential deviation','Confirmed violation'].includes(r.status))
-  const spatialFinding = analysis && (analysis.outsideArea > 1 || analysis.encroachmentArea > 1 || analysis.measurements.some(row => row.limit === 'max' ? row.actual > row.approved : row.actual < row.approved))
+  const approvedVisits = inspections.filter(approvedInspection).sort((a, b) => b.date.localeCompare(a.date))
+  const approvedById = new Map(approvedVisits.map(visit => [visit.id, visit]))
+  const finalCases = cases.filter(record => ['Confirmed violation', 'Cleared', 'Resolved'].includes(record.status)
+    && approvedById.has(record.verificationId)
+    && (!(record.reinspection === 'Completed' || record.status === 'Resolved') || approvedById.has(record.reinspectionId)))
+  const caseVisitIds = new Set(finalCases.flatMap(record => [record.verificationId, record.reinspectionId]))
+  const reportVisits = kind === 'compliance' ? approvedVisits.filter(visit => caseVisitIds.has(visit.id)) : approvedVisits
+  const approvalStamp = visit => {
+    const decision = visit.approval.events?.at(-1)
+    const reviewer = decision?.actor ?? visit.approval.approvedBy
+    const date = decision?.date ?? visit.approval.approvedAt
+    return [reviewer, date && dateLabel(date)].filter(Boolean).join(' · ') || 'Approved'
+  }
   const title = kind === 'inspection' ? 'Building Inspection Report' : kind === 'compliance' ? 'Building Compliance Report' : 'Inspection & Compliance Report'
   return <>
-    <ScopedHeading title="Reports" detail="Preview a building report and print it or save it as a PDF." id={building.id} module="reports" action={<button className="button primary" onClick={() => window.print()}><Printer size={16}/> Print / Save PDF</button>}/>
+    <ScopedHeading title="Reports" detail="Print approved inspections, linked evidence, and compliance decisions supported by approved visits." id={building.id} module="reports" action={<button className="button primary" disabled={!reportVisits.length} onClick={() => window.print()}><Printer size={16}/> Print / Save PDF</button>}/>
     <div className="record-context report-controls"><Field label="Report type"><Select options={[[ 'combined','Combined report' ],[ 'inspection','Inspection report' ],[ 'compliance','Compliance report' ]]} value={kind} onChange={e => setKind(e.target.value)}/></Field><BuildingLink buildingId={building.id}/></div>
-    <article className="card report">
-      <header className="report-head"><span className="eyebrow">SUSTAINABLE RESEARCH &amp; CONSULTANCY LIMITED</span><h2>{title}</h2><p>Prototype report · Fictional demonstration data · {dateLabel(new Date().toISOString())}</p></header>
+    {reportVisits.length > 0 ? <article className="card report">
+      <header className="report-head"><span className="eyebrow">SUSTAINABLE RESEARCH &amp; CONSULTANCY LIMITED</span><h2>{title}</h2><p>{config.serviceMode ? 'Approved workspace records' : 'Approved demonstration records'} · {dateLabel(new Date().toISOString())}</p></header>
       <h3>{building.name} · {building.id}</h3>
-      <dl className="details report-details">{[[ 'Location',building.location ],[ 'Plot',building.plotNumber + ' · ' + format(building.plotArea) + ' m²' ],[ 'Permit',building.permitNumber + (permits[0] ? ' · ' + permits[0].status : '') ],[ 'Assigned inspector',building.inspector ],[ 'Construction status',building.construction ],[ 'Compliance status',building.compliance ]].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {kind !== 'compliance' && <section><h3>Inspection Results and Observations</h3><Table rows={[...inspections].sort((a,b) => b.date.localeCompare(a.date))} columns={[[ 'Stage',r => r.stage ],[ 'Date',r => dateLabel(r.date) ],[ 'Inspector',r => r.inspector ],[ 'Result',r => r.status ],[ 'Observations',r => r.observations || '—' ],[ 'Checklist',r => Object.entries(r.checklist).map(([key,value]) => <div key={key}>{key}: {value}</div>) ]]}/></section>}
-      <section><h3>Measurements and Deviations</h3><SpatialNumbers analysis={analysis}/><Comparison analysis={analysis} interactive={false}/></section>
-      {kind !== 'inspection' && <section><h3>Compliance Cases</h3><Table rows={cases} columns={[[ 'Case / Category',r => <>{r.category}<small className="cell-note">{caseReference(r)}</small></> ],[ 'Status',r => r.status ],[ 'Evidence',r => r.evidence ],[ 'Corrective action',r => r.action || '—' ],[ 'Owner',r => r.owner || building.inspector ],[ 'Deadline',r => <CaseDeadline record={r}/> ],[ 'Verification visit',r => dateLabel(inspections.find(visit => visit.id === r.verificationId)?.date) ],[ 'Reinspection',r => <>{r.reinspection}{r.reinspectionId && <small className="cell-note">{dateLabel(inspections.find(visit => visit.id === r.reinspectionId)?.date)}</small>}</> ]]}/></section>}
-      <section><h3>Photographic Evidence</h3><EvidenceFiles files={evidence.filter(e => e.kind === 'Photo')}/></section>
-      <section><h3>Recommendations</h3><ul className="report-recommendations">
-        {(spatialFinding || findings.length > 0) && <li>Verify flagged geometry and measurements in the field and document corrective action for confirmed findings.</li>}
-        {(inspections.length > completed.length || building.construction !== 'Completed') && <li>Schedule outstanding stage inspections and attach dated site evidence.</li>}
-        <li>Retain the approved plan revision and inspection evidence with the permit record.</li>
-      </ul></section>
-    </article>
+      <dl className="details report-details">{[[ 'Location',building.location ],[ 'Plot',building.plotNumber + ' · ' + format(building.plotArea) + ' m²' ],[ 'Permit',building.permitNumber + (permits[0] ? ' · ' + permits[0].status : '') ]].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <section><h3>Approved Inspection Results</h3><Table rows={reportVisits} columns={[[ 'Stage', r => r.stage ],[ 'Visit date', r => dateLabel(r.date) ],[ 'Inspector', r => r.inspector ],[ 'Outcome', r => r.status ],[ 'Approval', approvalStamp ],[ 'Observations', r => r.observations || '—' ],[ 'Checklist', r => Object.entries(r.checklist).map(([key, value]) => <div key={key}>{key}: {value}</div>) ]]}/></section>
+      {kind !== 'inspection' && <section><h3>Compliance Decisions</h3><Table rows={finalCases} empty="No case decisions supported by approved inspections." columns={[[ 'Case / Category',r => <>{r.category}<small className="cell-note">{caseReference(r)}</small></> ],[ 'Status',r => r.status ],[ 'Evidence',r => r.evidence ],[ 'Corrective action',r => r.action || '—' ],[ 'Owner',r => r.owner || building.inspector ],[ 'Deadline',r => <CaseDeadline record={r}/> ],[ 'Verification visit',r => dateLabel(approvedById.get(r.verificationId)?.date) ],[ 'Reinspection',r => <>{r.reinspection}{approvedById.has(r.reinspectionId) && <small className="cell-note">{dateLabel(approvedById.get(r.reinspectionId).date)}</small>}</> ]]}/></section>}
+      <section><h3>Approved Inspection Evidence</h3>
+        {reportVisits.map(visit => {
+          const files = evidence.filter(file => file.parentType === 'inspections' && file.parentId === visit.id)
+          const photos = files.filter(file => file.kind === 'Photo')
+          const documents = files.filter(file => file.kind !== 'Photo')
+          return <div className="report-visit-evidence" key={visit.id}>
+            <h4>{visit.stage} · {dateLabel(visit.date)}</h4>
+            {photos.length > 0 && <EvidenceFiles files={photos}/>}
+            {documents.length > 0 && <EvidenceFiles files={documents} compact/>}
+            <InspectionSurveyEvidence visit={visit} analyses={analyses} evidence={evidence} report/>
+            {!files.length && !visit.surveyIds?.length && <p>No evidence attached to this visit.</p>}
+          </div>
+        })}
+      </section>
+    </article> : <div className="notice">{kind === 'compliance' ? 'A case decision supported by approved inspections is required before printing.' : 'Approve an inspection before printing a final report.'}</div>}
   </>
 }

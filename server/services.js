@@ -3,6 +3,15 @@ import { analyze } from './spatial.js'
 export const serviceNames = { satellite: 'Satellite comparison', drone: 'Drone survey', ai: 'AI change detection' }
 export const providers = ['RAJUK permit portal', 'Government GIS registry']
 
+export function imageryMeasurements(building) {
+  const spatial = analyze(building)
+  const footprint = spatial && {
+    approvedArea: spatial.approvedArea, observedArea: spatial.observedArea, overlapArea: spatial.overlapArea,
+    outsideArea: spatial.outsideArea, deviationPercent: spatial.deviationPercent, encroachmentArea: spatial.encroachmentArea
+  }
+  return { footprint, approvedHeight: building.approvedHeight, recordedHeight: building.actualHeight }
+}
+
 export function simulateAnalysis(type, building) {
   const spatial = analyze(building)
   const found = spatial?.outsideArea > 1

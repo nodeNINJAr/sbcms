@@ -13,6 +13,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   const payload = body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body)
   const response = await fetch('/api' + path, { method, body: payload, headers: payload && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {} })
   const data = await response.json().catch(() => null)
+  if (response.status === 401 && path !== '/login') window.dispatchEvent(new Event('sbcms-session-expired'))
   if (!response.ok || data === null && path !== '/session' && path.indexOf('/deviation') < 0) throw new Error(data?.error || 'Request failed. Check the local server.')
   return data
 }
@@ -38,9 +39,11 @@ export function Card({ title, detail, action, className = '', children }) {
 
 export function Badge({ children }) {
   const value = String(children || '')
-  const tone = /violation|failed|concern/i.test(value) ? 'red' : /review|potential|scheduled|draft|pending|overdue/i.test(value) ? 'amber' : /compliant|passed|issued|completed|resolved|active|verified|cleared|pass$/i.test(value) && !/inactive/i.test(value) ? 'green' : 'neutral'
+  const tone = /violation|failed|concern/i.test(value) ? 'red' : /review|potential|scheduled|draft|pending|overdue|submitted|changes requested/i.test(value) ? 'amber' : /approved|compliant|passed|issued|completed|resolved|active|verified|cleared|pass$/i.test(value) && !/inactive/i.test(value) ? 'green' : 'neutral'
   return <span className={'badge ' + (value === 'Overdue' ? 'red' : value === 'Pending review' ? 'neutral' : tone)}><i />{value || '—'}</span>
 }
+
+export const roleLabel = role => role === 'Administrator' ? 'RAJUK Administrator' : role
 
 export function Loading({ error }) {
   return <div className="empty">{error ? <CircleAlert size={19} /> : <LoaderCircle size={19} className="spin" />}{error || 'Loading records…'}</div>

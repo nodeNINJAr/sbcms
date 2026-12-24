@@ -20,53 +20,115 @@ const info = {
   permits: ['Construction Permits','Record construction authorization and permit status.','Edit permit'],
   plans: ['Approved Plans','Maintain plan revisions and approved drawing files.','Add plan revision'],
   progress: ['Construction Progress','Log site progress and review earlier updates.','Log progress'],
-  inspections: ['Floor-wise Inspections','Record stage-by-stage site visits and supporting evidence.','New inspection'],
+  inspections: ['Floor-wise Inspections','Record site visits and submit completed reports for RAJUK administrator review.','New inspection'],
   evidence: ['Evidence Library','Review field photos, videos and documents linked to the building.','Upload evidence'],
   compliance: ['Compliance & Violations','Verify potential deviations and track corrective action.','Open case']
 }
 
-function RecordEditor({ module, dossier, record, stage, onClose }) {
-  const { config } = useApp()
+const approvalStatuses = ['Draft', 'Submitted', 'Changes requested', 'Approved']
+const approvalStatus = visit => visit.approval?.status || 'Draft'
+const editableInspection = visit => ['Draft', 'Changes requested'].includes(approvalStatus(visit))
+export const approvedInspection = visit => visit?.approval?.status === 'Approved'
+
+function surveyName(survey) {
+  if (survey.mediaType === 'video') return 'Drone video comparison'
+  return survey.type === 'drone' ? 'Drone survey' : 'Remote sensing review'
+}
+
+export function InspectionSurveyEvidence({ visit, analyses, evidence, report = false }) {
+  const surveys = analyses.filter(survey => visit.surveyIds?.includes(survey.id))
+  if (!surveys.length) return null
+  return <div className="inspection-surveys">
+    <h4>Linked survey evidence</h4>
+    {surveys.map(survey => {
+      const files = evidence.filter(file => file.parentType === 'analyses' && file.parentId === survey.id)
+      const module = survey.type === 'drone' ? 'drone' : 'remote'
+      const photos = report ? files.filter(file => file.kind === 'Photo') : []
+      const links = files.filter(file => !photos.includes(file))
+      return <section className="inspection-survey" key={survey.id}>
+        <div className="record-detail-title">
+          <strong>{surveyName(survey)} · {survey.source}</strong>
+          <a className="building-link" href={'#' + module + '/' + survey.buildingId + '?review=' + encodeURIComponent(survey.id)}>Open survey review <ArrowUpRight size={13}/></a>
+        </div>
+        <small>{survey.baselineDate ? 'Baseline ' + dateLabel(survey.baselineDate) + ' · ' : ''}Capture {dateLabel(survey.captureDate)}</small>
+        {survey.reportedHeight != null && <p>Height from survey report: {survey.reportedHeight} m</p>}
+        {survey.footprint && <p>Recorded area outside approval: {survey.footprint.outsideArea.toFixed(1)} m²</p>}
+        {survey.notes && <p className="survey-review-notes">{survey.notes}</p>}
+        {photos.length > 0 && <EvidenceFiles files={photos}/>}
+        {links.length > 0 && <EvidenceFiles files={links} compact/>}
+      </section>
+    })}
+  </div>
+}
+
+export function InspectionApprovalBadge({ visit }) {
+  return <Badge>{approvalStatus(visit)}</Badge>
+}
+
+function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSaved }) {
+  const { config, user } = useApp()
   const { save } = useMutation()
   const { building } = dossier
   const table = module === 'compliance' ? 'cases' : module
   const values = { date: today(), inspector: building.inspector, stage, ...record }
   const [outcome, setOutcome] = useState(values.status || 'Pending')
-  return <Editor title={record ? 'Edit ' + (module === 'compliance' ? 'compliance case' : module === 'progress' ? 'progress update' : module === 'inspections' ? 'inspection' : module === 'plans' ? 'plan' : 'permit') : info[module][2]} onClose={onClose} onSave={fields => {
+  const [reinspection, setReinspection] = useState(values.reinspection || 'Not scheduled')
+  const inspectorAccounts = config.inspectorAccounts || []
+  const matchingInspectors = inspectorAccounts.filter(account => account.name === values.inspector)
+  const assignedId = values.inspectorId || (matchingInspectors.length === 1 ? matchingInspectors[0].id : '')
+  return <Editor title={record ? 'Edit ' + (module === 'compliance' ? 'compliance case' : module === 'progress' ? 'progress update' : module === 'inspections' ? 'inspection' : module === 'plans' ? 'plan' : 'permit') : info[module][2]} onClose={onClose} onSave={async fields => {
     const body = Object.fromEntries(fields)
     const files = fields.getAll('files').filter(file => file.size > 0)
     delete body.files
-    if (module === 'inspections') body.checklist = Object.fromEntries(config.checklist.map((item,i) => [item, body['check' + i]]))
+    if (module === 'inspections') {
+      body.checklist = Object.fromEntries(config.checklist.map((item,i) => [item, body['check' + i]]))
+      body.surveyIds = fields.getAll('surveyIds')
+    }
     if (module === 'evidence' && !files.length) throw new Error('Select at least one file.')
     const path = record ? '/records/' + table + '/' + record.id : '/buildings/' + building.id + '/records/' + table
+    let payload = body
     if (files.length) {
       const form = new FormData()
       form.append('record', JSON.stringify(body))
       if (body.title) form.append('title', body.title)
       files.forEach(file => form.append('files', file))
-      return save(path, record ? 'PUT' : 'POST', form)
+      payload = form
     }
-    return save(path, record ? 'PUT' : 'POST', body)
+    const saved = await save(path, record ? 'PUT' : 'POST', payload)
+    if (module === 'inspections') onInspectionSaved(saved)
   }}>
     {module === 'inspections' && <>
       <SelectField name="stage" label="Construction stage" record={values} options={[...new Set([...(values.stage ? [values.stage] : []), ...stages(building.approvedFloors)])]}/>
       <SelectField name="status" label="Inspection outcome" options={config.inspectionStatuses} value={outcome} onChange={event => setOutcome(event.target.value)} defaultValue={undefined}/>
-      <TextField name="inspector" label="Inspector" record={values}/>
+      {user?.role === 'Administrator'
+        ? <SelectField name="inspectorId" label="Assigned inspector" record={{ inspectorId: assignedId }} required options={[
+          ['', 'Select an inspector'], ...inspectorAccounts.map(account => [account.id, account.name + ' · ' + account.email])
+        ]}/>
+        : <TextField name="inspector" label="Inspector" record={{ inspector: user?.name || values.inspector }} readOnly/>}
       <TextField name="date" label="Inspection date" record={values} type="date"/>
       {config.checklist.map((item,i) => <SelectField key={item + outcome} name={'check' + i} label={item} record={values.checklist?.[item] && values.checklist[item] !== 'Not assessed' ? { ['check' + i]: values.checklist[item] } : null} options={outcome === 'Pending' ? ['Not assessed','Pass','Concern'] : [['','Select outcome'], 'Pass','Concern','N/A']} required/>)}
       <NotesField name="observations" label="Inspector observations" record={values}/>
+      <fieldset className="wide survey-evidence-options">
+        <legend>Link existing survey evidence</legend>
+        {dossier.analyses.some(item => item.simulated === false)
+          ? dossier.analyses.filter(item => item.simulated === false).map(survey => <label key={survey.id}>
+            <input type="checkbox" name="surveyIds" value={survey.id} defaultChecked={values.surveyIds?.includes(survey.id)}/>
+            <span>{surveyName(survey)} · {survey.source}<small>{dateLabel(survey.captureDate)}</small></span>
+          </label>)
+          : <small>Saved remote sensing and drone reviews for this building will appear here.</small>}
+      </fieldset>
       <FileInput label="Photos and videos" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"/>
     </>}
     {module === 'compliance' && <>
       <SelectField name="category" label="Violation category" record={values} options={config.categories}/>
       <SelectField name="status" label="Case status" record={values} options={record ? config.caseTransitions[record.status] : ['Potential deviation']}/>
       <SelectField name="inspection" label="Inspection status" record={values} options={config.reviewStatuses}/>
-      <SelectField name="reinspection" label="Reinspection status" record={values} options={config.reinspectionStatuses}/>
+      <SelectField name="reinspection" label="Reinspection status" options={config.reinspectionStatuses} value={reinspection} onChange={event => setReinspection(event.target.value)} defaultValue={undefined}/>
       <TextField name="owner" label="Case owner" record={{owner:building.inspector, ...values}}/>
       <TextField name="dueDate" label="Corrective action due date" record={values} type="date" required={false}/>
-      <SelectField name="verificationId" label="Field verification visit" record={values} options={visitOptions(dossier.inspections.filter(item => item.status !== 'Pending'))}/>
-      <SelectField name="reinspectionId" label="Follow-up visit" record={values} options={visitOptions(dossier.inspections)}/>
-      <div className="wide notice">Schedule or record visits in <a className="building-link" href={'#inspections/' + building.id} onClick={onClose}>Floor-wise Inspections</a>. Confirmation requires a completed visit that records a concern. Resolution requires a separate passed visit.</div>
+      <SelectField name="verificationId" label="Field verification visit" record={values} options={visitOptions(dossier.inspections.filter(item => approvedInspection(item) || item.id === values.verificationId))}/>
+      <SelectField name="reinspectionId" label="Follow-up visit" record={values} options={visitOptions(dossier.inspections.filter(item => reinspection !== 'Completed' || approvedInspection(item) || item.id === values.reinspectionId))}/>
+      <div className="wide notice">Choose an administrator-approved visit for field verification or completed follow-up. Confirmation requires a recorded concern. Resolution requires a separate approved visit with a passed outcome. <a className="building-link" href={'#inspections/' + building.id} onClick={onClose}>Open inspections</a></div>
       <NotesField name="evidence" label="Supporting evidence and references" record={values} required/>
       <NotesField name="action" label="Corrective action" record={values}/>
     </>}
@@ -77,11 +139,51 @@ function RecordEditor({ module, dossier, record, stage, onClose }) {
   </Editor>
 }
 
-const visitOptions = visits => [['', 'Select a visit'], ...visits.map(visit => [visit.id, dateLabel(visit.date) + ' · ' + visit.stage + ' · ' + visit.status])]
+const visitOptions = visits => [['', 'Select a visit'], ...visits.map(visit => [
+  visit.id, [dateLabel(visit.date), visit.stage, visit.status, approvalStatus(visit)].join(' · ')
+])]
 
 function VisitLink({ visit }) {
   if (!visit) return null
   return <a className="building-link" href={'#inspections/' + visit.buildingId + '/' + visit.id}>{dateLabel(visit.date)} <ArrowUpRight size={13}/></a>
+}
+
+function VisitApproval({ visit }) {
+  const { user } = useApp()
+  const { save } = useMutation()
+  const [action, setAction] = useState(null)
+  const status = approvalStatus(visit)
+  const canSubmit = user?.role === 'Inspector' && visit.assignedToMe && editableInspection(visit) && visit.status !== 'Pending'
+  const canReview = user?.role === 'Administrator' && status === 'Submitted' && visit.approval.submittedById !== user.id
+  const events = user?.role === 'Administrator' || (user?.role === 'Inspector' && visit.assignedToMe)
+    ? visit.approval?.events || [] : []
+
+  return <div className="inspection-approval">
+    <div className="inspection-approval-head">
+      <div><h4>RAJUK review</h4><InspectionApprovalBadge visit={visit}/></div>
+      {canSubmit && <button type="button" className="button primary small" onClick={() => setAction({ name: 'Submit for approval' })}>
+        <ClipboardCheck size={15}/> {status === 'Changes requested' ? 'Resubmit for approval' : 'Submit for approval'}
+      </button>}
+      {canReview && <div className="filters">
+        <button type="button" className="button small" onClick={() => setAction({ name: 'Request changes', decision: 'Changes requested', submissionId: visit.approval.submissionId })}>Request changes</button>
+        <button type="button" className="button primary small" onClick={() => setAction({ name: 'Approve inspection', decision: 'Approved', submissionId: visit.approval.submissionId })}><Check size={15}/> Approve inspection</button>
+      </div>}
+    </div>
+    {events.length > 0 && <ol className="inspection-approval-history" aria-label="Approval history">{[...events].reverse().map((event, index) => <li key={index}>
+      <div><strong>{event.status}</strong><small>{event.actor} · {dateLabel(event.date)}</small></div>
+      {event.note && <p>{event.note}</p>}
+    </li>)}</ol>}
+    {action && <Editor title={action.name} label={action.name} onClose={() => setAction(null)} onSave={fields => {
+      const path = '/records/inspections/' + visit.id
+      return action.decision
+        ? save(path + '/review', 'POST', { decision: action.decision, submissionId: action.submissionId, note: fields.get('note') }, action.decision === 'Approved' ? 'Inspection approved' : 'Inspection returned to the assigned inspector')
+        : save(path + '/submit', 'POST', {}, 'Inspection submitted for approval')
+    }}>
+      {action.decision
+        ? <NotesField name="note" label={action.decision === 'Changes requested' ? 'Changes required' : 'Review note (optional)'} required={action.decision === 'Changes requested'}/>
+        : <p className="wide notice">Your visit report and attachments will be available to the RAJUK administrator for review. You can edit the submitted visit if the administrator returns it.</p>}
+    </Editor>}
+  </div>
 }
 
 export const caseReference = record => 'DV-' + record.id.slice(0, 8).toUpperCase()
@@ -143,7 +245,7 @@ function CaseCards({ cases, dossier, edit }) {
 }
 
 export default function Records({ module, dossier, recordId }) {
-  const { version } = useApp()
+  const { user, version } = useApp()
   const { requireWrite } = useMutation()
   const [editor, setEditor] = useState(null)
   const [detail, setDetail] = useState(recordId || null)
@@ -157,6 +259,7 @@ export default function Records({ module, dossier, recordId }) {
   const edit = (record = null, stage = '') => requireWrite(() => setEditor({ record, stage }))
   const files = record => evidence.filter(item => item.parentType === table && item.parentId === record.id)
   const rowAction = record => <button className="icon-button" aria-label="Edit record" onClick={() => edit(record)}><Pencil size={16}/></button>
+  const canEditVisit = visit => editableInspection(visit) && (user?.role === 'Administrator' || (user?.role === 'Inspector' && visit.assignedToMe))
   const allStages = stages(building.approvedFloors)
   const recent = [...items].sort((a,b) => (b.date || '').localeCompare(a.date || ''))
   const progress = recent[0]?.percent ?? null
@@ -176,18 +279,23 @@ export default function Records({ module, dossier, recordId }) {
     showVisitPanel()
   }
   return <>
-    <ScopedHeading title={title} detail={description} id={id} module={module} action={<button className="button primary" onClick={() => edit(module === 'permits' ? items[0] : null)}><Plus size={17}/> {action}</button>}/>
+    <ScopedHeading title={title} detail={description} id={id} module={module} action={<>
+      {module === 'inspections' && user?.role === 'Administrator' && <a className="button" href="#inspection-approvals"><ShieldCheck size={16}/> Approval queue</a>}
+      <button className="button primary" onClick={() => edit(module === 'permits' ? items[0] : null)}><Plus size={17}/> {action}</button>
+    </>}/>
     <div className="record-context"><BuildingLink buildingId={id}>{building.name}</BuildingLink><span>{building.location} · {building.permitNumber}</span><Badge>{building.compliance}</Badge></div>
     {module === 'inspections' ? <div className={'inspection-grid ' + (recordId ? 'inspection-deep-link' : '')}>
       <FloorDiagram stages={allStages} visits={recent} selected={stageFilter} onSelect={selectFloor}/>
       <div className="visit-panel" ref={visitPanel}><Card title="Inspection Records" detail={stageFilter || 'All construction stages'} action={stageFilter && <div className="filters"><button className="button small" onClick={() => selectFloor(stageFilter)}>All levels</button><button className="button primary small" onClick={() => edit(null, stageFilter)}>Inspect this stage</button></div>}>
         {selectedVisit && <div className="record-detail visit-highlight" key={version}>
-          <div className="record-detail-title"><div><h3>{selectedVisit.stage} · {dateLabel(selectedVisit.date)}</h3><Badge>{selectedVisit.status}</Badge></div><button className="button small primary" onClick={() => edit(selectedVisit)}>{selectedVisit.status === 'Pending' ? 'Record visit result' : 'Edit visit'}</button></div>
+          <div className="record-detail-title"><div><h3>{selectedVisit.stage} · {dateLabel(selectedVisit.date)}</h3><Badge>{selectedVisit.status}</Badge></div>{canEditVisit(selectedVisit) && <button className="button small primary" onClick={() => edit(selectedVisit)}>{selectedVisit.status === 'Pending' ? 'Record visit result' : 'Edit visit'}</button>}</div>
           <p>{selectedVisit.observations || 'No observations recorded.'}</p>
           <div className="visit-checklist">{Object.entries(selectedVisit.checklist).map(([key,value]) => <div key={key}><span>{key}</span><Badge>{value}</Badge></div>)}</div>
           <EvidenceFiles files={files(selectedVisit)} compact/>
+          <InspectionSurveyEvidence visit={selectedVisit} analyses={dossier.analyses} evidence={evidence}/>
+          <VisitApproval key={selectedVisit.id} visit={selectedVisit}/>
         </div>}
-        <Table rows={recent.filter(r => !stageFilter || stageFilter === r.stage)} empty={stageFilter ? 'No visits recorded for this level.' : 'No visits recorded.'} columns={[[ 'Stage', r => <button className="text-button" onClick={() => selectVisit(r.id)}>{r.stage}</button> ],[ 'Date', r => dateLabel(r.date) ],[ 'Inspector', r => r.inspector ],[ 'Outcome', r => <Badge>{r.status}</Badge> ],[ 'Files', r => files(r).length ],[ 'Edit', rowAction ]]}/>
+        <Table rows={recent.filter(r => !stageFilter || stageFilter === r.stage)} empty={stageFilter ? 'No visits recorded for this level.' : 'No visits recorded.'} columns={[[ 'Stage', r => <button className="text-button" onClick={() => selectVisit(r.id)}>{r.stage}</button> ],[ 'Date', r => dateLabel(r.date) ],[ 'Inspector', r => r.inspector ],[ 'Outcome', r => <Badge>{r.status}</Badge> ],[ 'Approval', r => <InspectionApprovalBadge visit={r}/> ],[ 'Files', r => files(r).length ],[ 'Edit', r => canEditVisit(r) ? rowAction(r) : null ]]}/>
       </Card></div>
     </div> : module === 'evidence' ? <Card title="Building Evidence"><EvidenceFiles files={items}/></Card> : <>
       {module === 'progress' && <Card title="Latest Recorded Progress" className="section-gap bottom-gap"><div className="pad"><strong className="large-number">{progress == null ? '—' : progress + '%'}</strong><div className="progress-track"><i style={{width:(progress ?? 0) + '%'}}/></div><p>{building.actualFloors} of {building.approvedFloors} approved floors recorded · {building.construction}</p></div></Card>}
@@ -202,7 +310,10 @@ export default function Records({ module, dossier, recordId }) {
       </Card>
       {module === 'compliance' && <Card title="Compliance History" className="section-gap"><Table rows={audit.filter(item => /cases/i.test(item.action) || (item.action === 'Building updated' && item.details))} columns={[[ 'Date', r => dateLabel(r.date) ],[ 'Event', r => r.action ],[ 'User', r => r.actor ],[ 'Details', r => r.details || '—' ]]}/></Card>}
     </>}
-    {editor && <RecordEditor module={module} dossier={dossier} record={editor.record} stage={editor.stage} onClose={() => setEditor(null)}/>}
+    {editor && <RecordEditor module={module} dossier={dossier} record={editor.record} stage={editor.stage} onClose={() => setEditor(null)} onInspectionSaved={visit => {
+      if (stageFilter && stageFilter !== visit.stage) setStageFilter('')
+      selectVisit(visit.id)
+    }}/>}
   </>
 }
 
@@ -233,14 +344,16 @@ export function ComplianceOverview({ query }) {
 }
 
 export function InspectionQueue({ query }) {
-  const { buildings, config, version } = useApp()
+  const { buildings, config, user, version } = useApp()
   const [inspector, setInspector] = useState('')
+  const [approval, setApproval] = useState('')
   const [view, setView] = useState(() => new URLSearchParams(query).get('view') || 'scheduled')
   const { data, error } = useLoad('/records/inspections', version)
   const todayDate = today()
   const overdue = item => item.status === 'Pending' && item.date < todayDate
   const records = (data || []).filter(item => {
-    if (inspector && item.inspector !== inspector) return false
+    if (inspector === 'mine' ? !item.assignedToMe : inspector && item.inspector !== inspector) return false
+    if (approval && approvalStatus(item) !== approval) return false
     if (view === 'overdue') return overdue(item)
     if (view === 'scheduled') return item.status === 'Pending'
     if (view === 'completed') return item.status !== 'Pending'
@@ -261,14 +374,44 @@ export function InspectionQueue({ query }) {
     ]}/>}
     <Card title="Site Visits" detail={data ? records.length + ' matching visits' : undefined} action={<div className="filters">
       <Select aria-label="Visit status" value={view} onChange={event => setView(event.target.value)} options={[[ 'scheduled','All scheduled visits' ],['overdue','Overdue'],['completed','Completed'],['all','All visits']]}/>
-      <Select aria-label="Assigned inspector" value={inspector} onChange={event => setInspector(event.target.value)} options={[[ '', 'All inspectors' ], ...inspectors]}/>
+      <Select aria-label="Assigned inspector" value={inspector} onChange={event => setInspector(event.target.value)} options={[[ '', 'All inspectors' ], ...(user?.role === 'Inspector' ? [['mine','My visits']] : []), ...inspectors]}/>
+      <Select aria-label="Review status" value={approval} onChange={event => { setApproval(event.target.value); if (event.target.value) setView('all') }} options={[[ '', 'All review statuses' ], ...approvalStatuses]}/>
     </div>}>
       {data ? <Table rows={records} columns={[
         ['Building', item => <BuildingLink buildingId={item.buildingId}>{buildings.find(building => building.id === item.buildingId)?.name}</BuildingLink>],
         ['Stage', item => item.stage], ['Visit date', item => dateLabel(item.date)], ['Inspector', item => item.inspector],
         ['Status', item => <Badge>{overdue(item) ? 'Overdue' : item.status === 'Pending' ? 'Scheduled' : item.status}</Badge>],
+        ['Approval', item => <InspectionApprovalBadge visit={item}/>],
         ['Record', item => <a className="building-link" href={'#inspections/' + item.buildingId + '/' + item.id}>Open visit <ArrowUpRight size={13}/></a>]
       ]}/> : <Loading error={error}/>}
     </Card>
+  </>
+}
+
+export function InspectionApprovals() {
+  const { buildings, user, version, requireWrite } = useApp()
+  const admin = user?.role === 'Administrator'
+  const { data, error } = useLoad(admin ? '/inspection-approvals' : null, version)
+  const [status, setStatus] = useState('Submitted')
+  const records = (data || []).filter(visit => approvalStatus(visit) === status)
+    .sort((a, b) => a.approval.events.at(-1).date.localeCompare(b.approval.events.at(-1).date))
+  return <>
+    <PageHeading title="Inspection Approvals" detail="Review submitted visits, check their evidence, and approve the report or return it to the inspector."/>
+    {!admin ? <div className="notice">Sign in as a RAJUK administrator to review submissions. {!user && <button className="button small" type="button" onClick={() => requireWrite(() => {}, true)}>Sign in</button>}</div> : <>
+      {data && <StatusFilters label="Filter approval queue" current={status} onSelect={setStatus} options={[
+        { value: 'Submitted', label: 'Awaiting review', icon: ClipboardCheck, tone: 'blue' },
+        { value: 'Changes requested', label: 'Returned', icon: Pencil, tone: 'amber' },
+        { value: 'Approved', label: 'Approved', icon: ShieldCheck }
+      ].map(option => ({ ...option, count: data.filter(visit => approvalStatus(visit) === option.value).length }))}/>}
+      <Card title={status === 'Submitted' ? 'Awaiting review' : status} detail={data ? records.length + ' visits' : undefined}>
+        {data ? <Table rows={records} empty="No inspections in this queue." columns={[
+          ['Building', visit => <BuildingLink buildingId={visit.buildingId}>{buildings.find(building => building.id === visit.buildingId)?.name}</BuildingLink>],
+          ['Stage', visit => visit.stage], ['Inspector', visit => visit.inspector], ['Visit date', visit => dateLabel(visit.date)],
+          ['Outcome', visit => <Badge>{visit.status}</Badge>],
+          [status === 'Submitted' ? 'Submitted on' : 'Reviewed on', visit => dateLabel(visit.approval.events.at(-1).date)],
+          ['Visit', visit => <a className="building-link" href={'#inspections/' + visit.buildingId + '/' + visit.id}>{status === 'Submitted' ? 'Review visit' : 'Open visit'} <ArrowUpRight size={13}/></a>]
+        ]}/> : <Loading error={error}/>}
+      </Card>
+    </>}
   </>
 }
