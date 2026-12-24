@@ -607,8 +607,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const port = Number(process.env.PORT || (demo ? 4175 : 4174))
   const host = process.env.HOST || (process.env.RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1')
   assert(!serviceMode || !publicEmbed, 'Run the public demo map separately from the service workspace.')
-  assert(publicEmbed || serviceMode || ['127.0.0.1','localhost','::1'].includes(host),
-    'Set SBCMS_SERVICE_MODE=1 to serve the workspace on a non-loopback address.')
+  // The demo accounts have published passwords, so serving them publicly is opt-in.
+  const publicDemo = process.env.SBCMS_PUBLIC_DEMO === '1'
+  assert(publicEmbed || serviceMode || publicDemo || ['127.0.0.1','localhost','::1'].includes(host),
+    'Set SBCMS_SERVICE_MODE=1, or SBCMS_PUBLIC_DEMO=1 for the demo, to serve the workspace on a non-loopback address.')
   const { app } = createApp(directory, { publicEmbed, serviceMode })
   const server = app.listen(port, host)
   server.on('listening', () => {
