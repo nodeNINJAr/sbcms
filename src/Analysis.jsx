@@ -60,10 +60,10 @@ export function Deviation({ dossier }) {
       <div><strong>{issue ? 'Measurements need review' : 'Recorded measurements within limits'}</strong><p>{issue ? 'Review the shaded footprint and the measurements before opening a potential case.' : 'The stored footprint, height, floors and setbacks meet the compared values.'}</p></div>
       <a className="button small" href={'#registry/' + building.id}>Building dossier</a>
     </div>}
-    <Card title="Footprint Overlay" detail={building.name + ' · ' + building.location} action={<BuildingLink buildingId={building.id}/>}>
+    <Card title="Footprint Overlay" detail={building.name + ' · ' + building.location + ' · Optional DAP / RS Mauza overlays in Layers'} action={<BuildingLink buildingId={building.id}/>}>
       <BuildingMap buildings={[building]} selected={building} technical analysis={analysis} controls/><MapLegend technical/>
       {analysis ? <><SpatialNumbers analysis={analysis}/><FootprintBreakdown analysis={analysis}/></> : <div className="notice">Observed geometry is unavailable. Add it in the building registry to run the comparison.</div>}
-      <p className="method">Footprint deviation is the observed area outside the approved footprint divided by the approved area. Areas use WGS84 coordinates and Turf.js. Measurements are demonstration values.</p>
+      <p className="method">Footprint deviation is the observed area outside the approved footprint divided by the approved area. Areas use WGS84 coordinates and Turf.js. Measurements are demonstration values; optional RAJUK Masterplan overlays are display-only tiles.</p>
     </Card>
     <Card title="Approved vs Observed Measurements" className="section-gap"><Comparison analysis={analysis}/></Card>
   </>

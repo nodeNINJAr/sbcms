@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { ArrowRight, ArrowUpRight, Box, Building2, ClipboardCheck, Construction, FileCheck2, FileText, Grid2X2, Image, Layers3, List, MapPin, Pencil, Plus, Radar, ScanLine, Search, ShieldCheck } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Box, Building2, ClipboardCheck, Construction, ExternalLink, FileCheck2, FileText, Grid2X2, Image, Layers3, List, MapPin, Pencil, Plus, Radar, ScanLine, Search, ShieldCheck } from 'lucide-react'
 import { Badge, BuildingLink, BuildingSelect, Card, Editor, Empty, Field, Loading, PageHeading, Select, SelectField, Table, TextField, colors, format, stages, useApp, useLoad, useMutation } from './core'
 import BuildingMap, { MapLegend } from './Map'
+import { RAJUK_MASTERPLAN_URL } from './layers'
 import { ActionGrid } from './VisualActions'
 
 const numericFields = [
@@ -54,7 +55,7 @@ export function Registry({ id, query }) {
     const latestProgress = [...progress].sort((a,b) => b.date.localeCompare(a.date))[0]
     const groups = [
       ['Site and approvals', [
-        ['gis','Locate on map',MapPin,building.location,'blue'],
+        ['gis','Locate on map',MapPin,building.location + ' · DAP overlays','blue'],
         ['permits','View permit',FileCheck2,permits[0]?.number || building.permitNumber,'green'],
         ['plans','Open approved plans',FileText,plans.length + ' plan records','blue'],
         ['progress','Track construction',Construction,latestProgress ? latestProgress.percent + '% recorded progress' : 'No progress updates','amber']
@@ -128,8 +129,8 @@ export function GIS({ id }) {
   const filtered = buildings.filter(b => (!status || b.compliance === status) && [b.id,b.name,b.location].join(' ').toLowerCase().includes(query.toLowerCase()))
   const selected = filtered.find(b => b.id === focus)
   return <>
-    <PageHeading title="GIS Monitoring" detail="Explore Dhaka’s demonstration building sites, footprints and plot boundaries." action={id && <BuildingLink buildingId={id}>Building dossier</BuildingLink>}/>
-    <div className="gis-grid"><Card title="Dhaka Site Map" detail="Select a marker or search the site list"><BuildingMap buildings={filtered} selected={selected} controls/><MapLegend/></Card><Card title="Building Sites" detail={filtered.length + ' records'}><div className="stack pad"><label className="search"><Search size={16}/><input aria-label="Search map sites" placeholder="Search name, ID or area" value={query} onChange={e => setQuery(e.target.value)}/></label><Select aria-label="Map compliance filter" value={status} onChange={e => setStatus(e.target.value)} options={[[ '', 'All compliance statuses' ], ...config.compliance]}/>{focus && <button className="button small" onClick={() => setFocus('')}>Show all sites</button>}</div><div className="site-list">{filtered.length ? filtered.map(b => <button key={b.id} className={selected?.id === b.id ? 'selected' : ''} onClick={() => setFocus(b.id)}><span><strong>{b.name}</strong><small>{b.id} · {b.location}</small></span><Badge>{b.compliance}</Badge></button>) : <Empty>No matching sites.</Empty>}</div></Card></div>
+    <PageHeading title="GIS Monitoring" detail="Explore Dhaka’s building sites, footprints and optional RAJUK Masterplan / DAP overlays." action={<><a className="button" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer"><ExternalLink size={15}/> RAJUK Masterplan</a>{id && <BuildingLink buildingId={id}>Building dossier</BuildingLink>}</>}/>
+    <div className="gis-grid"><Card title="Dhaka Site Map" detail="Toggle DAP, boundaries, roads or RS Mauza (z16+) in Layers"><BuildingMap buildings={filtered} selected={selected} controls/><MapLegend/></Card><Card title="Building Sites" detail={filtered.length + ' records'}><div className="stack pad"><label className="search"><Search size={16}/><input aria-label="Search map sites" placeholder="Search name, ID or area" value={query} onChange={e => setQuery(e.target.value)}/></label><Select aria-label="Map compliance filter" value={status} onChange={e => setStatus(e.target.value)} options={[[ '', 'All compliance statuses' ], ...config.compliance]}/>{focus && <button className="button small" onClick={() => setFocus('')}>Show all sites</button>}</div><div className="site-list">{filtered.length ? filtered.map(b => <button key={b.id} className={selected?.id === b.id ? 'selected' : ''} onClick={() => setFocus(b.id)}><span><strong>{b.name}</strong><small>{b.id} · {b.location}</small></span><Badge>{b.compliance}</Badge></button>) : <Empty>No matching sites.</Empty>}</div></Card></div>
   </>
 }
 

@@ -4,6 +4,7 @@ import { Badge, BuildingLink, Card, Editor, Field, Loading, PageHeading, Select,
 import { ScopedHeading } from './Buildings'
 import { Comparison, SpatialNumbers } from './Analysis'
 import { CaseDeadline, EvidenceFiles, caseReference } from './Records'
+import { RAJUK_MASTERPLAN_URL } from './layers'
 
 export function Integrations({ dossier }) {
   const { config } = useApp()
@@ -15,7 +16,7 @@ export function Integrations({ dossier }) {
   return <>
     <ScopedHeading id={building.id} module="integrations" title="Government Integrations" detail="Exercise permit and GIS integration workflows with local fixtures."/>
     <Card title="Simulated Connection" detail={building.name + ' · ' + building.permitNumber}>
-      <div className="notice">Simulation mode · Requests and responses stay in the local workspace.</div>
+      <div className="notice">Simulation mode · Requests and responses stay in the local workspace. Public read-only DAP / RS Mauza map tiles are available in <a className="building-link" href={'#gis/' + building.id}>GIS Monitoring</a> (source: <a className="building-link" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer">RAJUK Masterplan</a>).</div>
       <div className="pad"><form className="filters" onSubmit={event => {
         event.preventDefault()
         requireWrite(async () => {
@@ -59,7 +60,7 @@ export function Settings() {
   return <>
     <PageHeading title="Settings" detail="Manage the demonstration workspace and review the Rule 28 reference."/>
     <Card title="Workspace Settings" action={<button className="button" onClick={() => requireWrite(() => setEdit(true),true)}><Pencil size={16}/> Edit settings</button>}><dl className="details"><div><dt>Workspace name</dt><dd>{config.settings.workspace}</dd></div><div><dt>Workspace timezone</dt><dd>{config.settings.timezone}</dd></div><div><dt>Environment</dt><dd>Local demonstration</dd></div></dl></Card>
-    <Card title="Rule 28 Reference" className="section-gap"><div className="pad prose-content"><p>Dhaka Metropolitan Building Rules, 2025 · S.R.O. 469-Law/2025 · Rule 28 addresses inspection by the authority, including inspection through plinth level and at each floor, and provides for remote sensing where needed.</p><p>SBCMS is a prototype developed by Sustainable Research &amp; Consultancy Limited (SRCL). It has no official RAJUK affiliation. The stage checklists and fictional datasets illustrate the workflow.</p><a className="building-link" href="https://rajuk.portal.gov.bd/pages/static-pages/6922e0df933eb65569e28f3e" target="_blank" rel="noreferrer">RAJUK rules and regulations</a></div></Card>
+    <Card title="Rule 28 Reference" className="section-gap"><div className="pad prose-content"><p>Dhaka Metropolitan Building Rules, 2025 · S.R.O. 469-Law/2025 · Rule 28 addresses inspection by the authority, including inspection through plinth level and at each floor, and provides for remote sensing where needed.</p><p>SBCMS is a prototype developed by Sustainable Research &amp; Consultancy Limited (SRCL). It has no official RAJUK affiliation. The stage checklists and fictional datasets illustrate the workflow.</p><div className="filters"><a className="building-link" href="https://rajuk.portal.gov.bd/pages/static-pages/6922e0df933eb65569e28f3e" target="_blank" rel="noreferrer">RAJUK rules and regulations</a><a className="building-link" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer">RAJUK Masterplan &amp; DAP GIS Portal</a></div></div></Card>
     {edit && <Editor title="Edit workspace settings" onClose={() => setEdit(false)} onSave={fields => save('/settings','PUT',Object.fromEntries(fields),'Settings updated')}><TextField name="workspace" label="Workspace name" record={config.settings}/><TextField name="timezone" label="IANA timezone" record={config.settings}/></Editor>}
   </>
 }

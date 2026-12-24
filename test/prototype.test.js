@@ -5,6 +5,18 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createApp } from '../server/index.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
+import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL } from '../src/layers.js'
+
+test('RAJUK Masterplan tile overlays use valid HTTPS ArcGIS {z}/{y}/{x} templates', () => {
+  assert.equal(RAJUK_LAYERS.length, 4)
+  assert.equal(new Set(RAJUK_LAYERS.map(layer => layer.key)).size, RAJUK_LAYERS.length)
+  for (const layer of RAJUK_LAYERS) {
+    assert.ok(layer.url.startsWith(RAJUK_MASTERPLAN_URL + 'server/rest/services/Hosted/'))
+    assert.ok(layer.url.endsWith('/MapServer/tile/{z}/{y}/{x}'))
+    assert.ok(layer.minZoom >= 0 && layer.minZoom <= layer.maxNativeZoom)
+    assert.ok(layer.defaultOpacity > 0 && layer.defaultOpacity <= 1)
+  }
+})
 
 test('Turf calculates overlap, expansion and plot encroachment', () => {
   const base = { approvedSetbacks: {}, actualSetbacks: {} }
@@ -93,6 +105,9 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   assert.equal((await request(scope)).building.compliance,'Pending review')
   assert.equal((await request(scope + '/analyses/ai','POST',{},201)).simulated,true)
   assert.equal((await request(scope + '/integrations','POST',{provider:'RAJUK permit portal'},201)).simulated,true)
+  const gisIntegration = await request(scope + '/integrations','POST',{provider:'Government GIS registry'},201)
+  assert.equal(gisIntegration.simulated,true)
+  assert.equal(gisIntegration.portalUrl,RAJUK_MASTERPLAN_URL)
   const viewer = await request('/users','POST',{name:'Test viewer',email:'viewer@example.com',role:'Viewer',password:'ViewerPass123'},201)
   await request('/login','POST',{email:viewer.email,password:'ViewerPass123'})
   await request('/buildings','POST',{},403)

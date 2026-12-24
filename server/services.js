@@ -19,6 +19,8 @@ export function simulateAnalysis(type, building) {
 export function simulateIntegration(provider, building) {
   return {
     provider, date: new Date().toISOString(), simulated: true, status: 'Simulation completed',
-    reference: building.permitNumber, notes: 'Local demonstration response. No government endpoint was contacted.'
+    reference: building.permitNumber,
+    ...(provider === 'Government GIS registry' ? { portalUrl: 'https://masterplan.rajuk.gov.bd/' } : {}),
+    notes: 'Local demonstration response. No government endpoint was contacted.'
   }
 }

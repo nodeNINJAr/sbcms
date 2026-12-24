@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import { area, length, lineString, polygon } from '@turf/turf'
-import { Layers3, Ruler, RotateCcw } from 'lucide-react'
+import { ExternalLink, Layers3, Map as MapIcon, RotateCcw, Ruler } from 'lucide-react'
 import { colors, format, Select } from './core'
+import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL } from './layers'
 import 'leaflet/dist/leaflet.css'
 
 const center = [23.78, 90.396]
@@ -12,6 +13,7 @@ const districts = [
   ['MOTIJHEEL',23.731,90.432], ['DHAKA',23.725,90.396], ['BADDA',23.778,90.443], ['KURIL',23.823,90.422]
 ]
 const tones = { approved: '#008d69', observed: '#7258d3', plot: '#52697c', outside: '#e58b24', encroachment: '#dc4545' }
+const defaultRajuk = () => Object.fromEntries(RAJUK_LAYERS.map(layer => [layer.key, false]))
 
 export function MapLegend({ technical = false }) {
   return <div className="map-legend">{Object.entries(technical ? { 'Approved footprint': tones.approved, 'Observed footprint': tones.observed, 'Plot boundary': tones.plot, 'Outside approved': tones.outside, 'Outside plot': tones.encroachment } : colors).map(([label, color]) => <span key={label}><i style={{ backgroundColor: color }}/>{label}</span>)}</div>
@@ -21,10 +23,16 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
   const element = useRef(null)
   const map = useRef(null)
   const layers = useRef(null)
+  const rajukGroup = useRef(null)
+  const rajukTileRefs = useRef({})
   const [tileError, setTileError] = useState(false)
+  const [rajukErrors, setRajukErrors] = useState({})
+  const [zoom, setZoom] = useState(12)
   const [measure, setMeasure] = useState('')
   const [points, setPoints] = useState([])
   const [show, setShow] = useState({ markers: !technical, plot: true, approved: true, observed: true, outside: true, encroachment: true })
+  const [rajuk, setRajuk] = useState(defaultRajuk)
+  const [rajukOpacity, setRajukOpacity] = useState(0.65)
   const [layerOpen, setLayerOpen] = useState(false)
 
   useEffect(() => {
@@ -34,25 +42,32 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
     L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(instance)
     instance.createPane('offline')
     instance.getPane('offline').style.zIndex = 180
+    // Render RAJUK cached raster overlays above OSM base tiles (200) and below vector footprints (400) / markers (600).
+    instance.createPane('rajuk')
+    instance.getPane('rajuk').style.zIndex = 250
     districts.forEach(([label, lat, lng]) => L.marker([lat, lng], {
       pane: 'offline', interactive: false, icon: L.divIcon({ className: 'district', html: label, iconSize: [120, 14], iconAnchor: [60, 7] })
     }).addTo(instance))
     const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).on('tileerror', () => setTileError(true)).on('tileload', () => setTileError(false)).addTo(instance)
+    rajukGroup.current = L.layerGroup().addTo(instance)
     layers.current = L.layerGroup().addTo(instance)
+    const onZoom = () => setZoom(Math.round(instance.getZoom() * 10) / 10)
+    instance.on('zoomend', onZoom)
+    onZoom()
     const observer = new ResizeObserver(() => instance.invalidateSize({ pan: false, animate: false }))
     observer.observe(element.current)
-    return () => { observer.disconnect(); tiles.off(); instance.remove() }
+    return () => { observer.disconnect(); instance.off('zoomend', onZoom); tiles.off(); instance.remove() }
   }, [])
 
   const positions = buildings.map(({ lat, lng }) => lat + ',' + lng).join(';')
   useEffect(() => {
     if (selected) map.current.setView([selected.lat, selected.lng], technical ? 19 : 17, { animate: false })
     else if (positions) {
-      const points = positions.split(';').map(pair => pair.split(',').map(Number))
-      map.current.fitBounds(points, { padding: [24, 21], maxZoom: 12, animate: false })
-    } else map.current.setView(center,12,{ animate: false })
+      const coords = positions.split(';').map(pair => pair.split(',').map(Number))
+      map.current.fitBounds(coords, { padding: [24, 21], maxZoom: 12, animate: false })
+    } else map.current.setView(center, 12, { animate: false })
   }, [selected?.id, selected?.lat, selected?.lng, technical, positions])
 
   useEffect(() => {
@@ -83,6 +98,40 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
     })
   }, [buildings, selected, show, technical, analysis, compact])
 
+  // Sync optional RAJUK Masterplan / DAP cached tile overlays.
+  useEffect(() => {
+    const group = rajukGroup.current
+    if (!group) return
+    const refs = rajukTileRefs.current
+    RAJUK_LAYERS.forEach((layer, index) => {
+      const enabled = Boolean(rajuk[layer.key])
+      if (enabled && !refs[layer.key]) {
+        const tile = L.tileLayer(layer.url, {
+          pane: 'rajuk',
+          zIndex: index + 1,
+          minZoom: layer.minZoom,
+          maxNativeZoom: layer.maxNativeZoom,
+          maxZoom: 22,
+          opacity: rajukOpacity,
+          attribution: '<a href="' + RAJUK_MASTERPLAN_URL + '" target="_blank" rel="noreferrer">RAJUK Masterplan / DAP</a>'
+        })
+        tile.on('tileerror', () => setRajukErrors(prev => prev[layer.key] ? prev : { ...prev, [layer.key]: true }))
+        tile.on('tileload', () => setRajukErrors(prev => prev[layer.key] ? { ...prev, [layer.key]: false } : prev))
+        refs[layer.key] = tile
+        tile.addTo(group)
+      } else if (!enabled && refs[layer.key]) {
+        refs[layer.key].off()
+        group.removeLayer(refs[layer.key])
+        delete refs[layer.key]
+        setRajukErrors(prev => prev[layer.key] ? { ...prev, [layer.key]: false } : prev)
+      }
+    })
+  }, [rajuk])
+
+  useEffect(() => {
+    Object.values(rajukTileRefs.current).forEach(tile => tile.setOpacity(rajukOpacity))
+  }, [rajukOpacity])
+
   useEffect(() => {
     const instance = map.current
     const onClick = event => setPoints(previous => [...previous, [event.latlng.lng, event.latlng.lat]])
@@ -98,15 +147,56 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
     return () => group.remove()
   }, [measure, points])
 
+  const activeRajuk = RAJUK_LAYERS.filter(layer => rajuk[layer.key])
+  const failedRajuk = activeRajuk.filter(layer => rajukErrors[layer.key])
+  const zoomBlocked = activeRajuk.filter(layer => zoom < layer.minZoom)
+  const toggleRajuk = key => setRajuk(prev => ({ ...prev, [key]: !prev[key] }))
+  const zoomToLayer = minZoom => {
+    if (!map.current) return
+    const target = selected ? [selected.lat, selected.lng] : map.current.getCenter()
+    map.current.setView(target, minZoom, { animate: false })
+  }
+
   const result = measure === 'area' && points.length >= 3 ? format(area(polygon([[...points, points[0]]]))) + ' m²'
     : measure === 'distance' && points.length >= 2 ? format(length(lineString(points), { units: 'meters' })) + ' m' : 'Click the map to add points'
 
+  const statusMessages = [
+    tileError && 'OpenStreetMap unavailable · locality labels only',
+    failedRajuk.length > 0 && 'RAJUK layer unavailable: ' + failedRajuk.map(l => l.shortLabel).join(', ')
+  ].filter(Boolean)
+
   return <div className={compact ? 'map-frame compact-map' : 'map-frame'}>
     <div ref={element} className={'map-canvas ' + (measure ? 'measuring' : '')} aria-label="Interactive Dhaka map"/>
-    {tileError && <span className="map-offline">OpenStreetMap unavailable · locality labels only</span>}
-    {controls && <div className="map-tools"><button className="button" onClick={() => setLayerOpen(!layerOpen)} aria-expanded={layerOpen}><Layers3 size={15}/> Layers</button><label className="measure-tool"><Ruler size={16}/><Select aria-label="Measurement mode" value={measure} onChange={event => { setMeasure(event.target.value); setPoints([]) }} options={[[ '', 'Measure' ],[ 'distance', 'Distance' ],[ 'area', 'Area' ]]}/></label>
-      {layerOpen && <div className="layer-panel">{Object.entries(show).filter(([key]) => technical || !['outside','encroachment'].includes(key)).map(([key, value]) => <label key={key}><input type="checkbox" checked={value} onChange={event => setShow({ ...show, [key]: event.target.checked })}/> {key[0].toUpperCase() + key.slice(1)}</label>)}</div>}
+    {statusMessages.length > 0 && <span className="map-offline" role="status">{statusMessages.join(' · ')}</span>}
+    {activeRajuk.length > 0 && controls && <span className="map-active-source">RAJUK: {activeRajuk.map(l => l.shortLabel).join(', ')}</span>}
+    {zoomBlocked.length > 0 && controls && <button type="button" className={'map-zoom-hint ' + (measure ? 'above-measure' : '')} onClick={() => zoomToLayer(Math.max(...zoomBlocked.map(l => l.minZoom)))}>
+      Zoom in to z{Math.max(...zoomBlocked.map(l => l.minZoom))}+ for {zoomBlocked.map(l => l.shortLabel).join(', ')} (now z{zoom})
+    </button>}
+    {controls && <div className="map-tools">
+      <button type="button" className="button" onClick={() => setLayerOpen(!layerOpen)} aria-expanded={layerOpen}>
+        <Layers3 size={15}/> Layers{activeRajuk.length > 0 && <span className="layer-count">{activeRajuk.length}</span>}
+      </button>
+      <button type="button" className={'button ' + (rajuk.dapLanduse ? 'active-toggle' : '')} aria-pressed={rajuk.dapLanduse} onClick={() => toggleRajuk('dapLanduse')} title="Toggle RAJUK DAP proposed landuse overlay">
+        <MapIcon size={15}/> DAP
+      </button>
+      <label className="measure-tool"><Ruler size={16}/><Select aria-label="Measurement mode" value={measure} onChange={event => { setMeasure(event.target.value); setPoints([]) }} options={[[ '', 'Measure' ],[ 'distance', 'Distance' ],[ 'area', 'Area' ]]}/></label>
+      {layerOpen && <div className="layer-panel" role="group" aria-label="Map layers">
+        <p className="layer-group-title">Site layers</p>
+        {Object.entries(show).filter(([key]) => technical || !['outside','encroachment'].includes(key)).map(([key, value]) => <label key={key}><input type="checkbox" checked={value} onChange={event => setShow({ ...show, [key]: event.target.checked })}/> {key[0].toUpperCase() + key.slice(1)}</label>)}
+        <div className="layer-divider"/>
+        <div className="layer-group-head"><p className="layer-group-title">RAJUK Masterplan / DAP</p><span className="zoom-pill">z{zoom}</span></div>
+        {RAJUK_LAYERS.map(layer => <label key={layer.key} className="rajuk-layer-option">
+          <input type="checkbox" checked={rajuk[layer.key]} onChange={() => toggleRajuk(layer.key)}/>
+          <span>{layer.label}<small>{layer.hint}{rajuk[layer.key] && zoom < layer.minZoom ? ' · zoom in' : ''}</small></span>
+        </label>)}
+        {activeRajuk.length > 0 && <label className="layer-opacity">
+          <span>Overlay opacity <b>{Math.round(rajukOpacity * 100)}%</b></span>
+          <input type="range" min="0.15" max="1" step="0.05" value={rajukOpacity} onChange={event => setRajukOpacity(Number(event.target.value))} aria-label="RAJUK overlay opacity"/>
+        </label>}
+        <a className="layer-portal-link" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer"><ExternalLink size={12}/> Open RAJUK portal</a>
+        <small className="layer-note">Public display-only tiles (no parcel query). Unofficial prototype view.</small>
+      </div>}
     </div>}
-    {measure && <div className="measure-result"><span>{result}</span><button className="icon-button" onClick={() => setPoints([])} aria-label="Clear measurement"><RotateCcw size={15}/></button></div>}
+    {measure && <div className="measure-result"><span>{result}</span><button type="button" className="icon-button" onClick={() => setPoints([])} aria-label="Clear measurement"><RotateCcw size={15}/></button></div>}
   </div>
 }
