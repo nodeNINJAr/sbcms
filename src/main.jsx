@@ -138,4 +138,26 @@ function App() {
   </AppContext.Provider>
 }
 
-createRoot(document.getElementById('root')).render(<App/>)
+function EmbedApp() {
+  // Public read-only iframe view: no session/config/buildings/evidence requests.
+  // The only data fetch is /api/public/map inside <GIS embed/>.
+  const embedContext = { buildings: [], config: undefined, version: 0, user: null, reload: () => {}, notify: () => {}, requireWrite: () => {} }
+  return <AppContext.Provider value={embedContext}>
+    <div className="embed-shell">
+      <header className="embed-topbar"><span className="embed-brand"><Building2 size={18}/> SBCMS <small>Public Map</small></span><span>Demonstration prototype · No official RAJUK affiliation</span></header>
+      <main className="embed-content"><GIS embed/></main>
+    </div>
+  </AppContext.Provider>
+}
+
+function Root() {
+  const [embed, setEmbed] = useState(() => readRoute()[0] === 'embed')
+  useEffect(() => {
+    const onHash = () => setEmbed(readRoute()[0] === 'embed')
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  return embed ? <EmbedApp/> : <App/>
+}
+
+createRoot(document.getElementById('root')).render(<Root/>)

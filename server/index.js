@@ -15,6 +15,7 @@ const publicUser = 'id, name, email, role, active'
 const writable = ['permits','plans','progress','inspections','cases']
 const fileTypes = new Set(['image/jpeg','image/png','image/webp','video/mp4','video/webm','video/quicktime','application/pdf'])
 const modelMimes = new Set(['model/gltf-binary','application/octet-stream',''])
+const publicEmbedEnabled = () => process.env.SBCMS_PUBLIC_EMBED === '1' || process.argv.includes('--embed')
 
 function isValidGlb(filePath) {
   let fd
@@ -36,13 +37,19 @@ function isValidGlb(filePath) {
   }
 }
 
-export function createApp(directory = resolve(project, 'data')) {
+export function createApp(directory = resolve(project, 'data'), options = {}) {
+  const publicEmbed = options.publicEmbed ?? publicEmbedEnabled()
+  const frameAncestors = process.env.SBCMS_FRAME_ANCESTORS || "'self'"
   const store = openStore(directory)
   const { db, get, list, insert, update, transaction } = store
   const uploads = join(directory, 'uploads')
   mkdirSync(uploads, { recursive: true })
   const app = express()
   app.disable('x-powered-by')
+  app.use((_req, res, next) => {
+    res.set('Content-Security-Policy', 'frame-ancestors ' + frameAncestors)
+    next()
+  })
   app.use(express.json({ limit: '1mb' }))
   const api = express.Router()
   app.use('/api', api)
@@ -73,6 +80,13 @@ export function createApp(directory = resolve(project, 'data')) {
     req.token = token
     if (token) req.user = db.prepare('SELECT u.id, u.name, u.email, u.role, u.active FROM users u JOIN sessions s ON s.user_id = u.id WHERE s.id = ? AND s.expires > ? AND u.active = 1').get(token, Date.now())
     next()
+  })
+
+  // In public embed mode only the sanitized map feed is readable; all dossiers,
+  // records, evidence files, settings and login are blocked server-side.
+  if (publicEmbed) api.use((req, res, next) => {
+    if (req.method === 'GET' && (req.path === '/public/map' || req.path === '/health')) return next()
+    res.status(403).json({ error: 'This is a read-only public map.' })
   })
 
   function access(admin = false) {
@@ -163,6 +177,10 @@ export function createApp(directory = resolve(project, 'data')) {
     })
     res.json(db.prepare(`SELECT ${publicUser} FROM users WHERE id = ?`).get(current.id))
   })
+
+  // Minimal allow-listed feed for the read-only iframe map: no permits,
+  // inspections, cases, evidence, audit history, staff names or settings.
+  api.get('/public/map', (_req, res) => res.json(list('buildings').map(({ id, name, lat, lng, location, compliance, geometry, plotNumber }) => ({ id, name, lat, lng, location, compliance, geometry, plotNumber }))))
 
   api.get('/buildings', (_req, res) => res.json(list('buildings').sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))))
   api.post('/buildings', access(), (req, res) => res.status(201).json(transaction(() => {
@@ -358,10 +376,13 @@ export function createApp(directory = resolve(project, 'data')) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const demo = process.argv.includes('--demo')
   const directory = process.env.SBCMS_DATA ? resolve(process.env.SBCMS_DATA) : demo ? resolve(project, 'data/demo') : undefined
-  const { app } = createApp(directory)
+  const publicEmbed = publicEmbedEnabled()
+  const { app } = createApp(directory, { publicEmbed })
   const port = Number(process.env.PORT || (demo ? 4175 : 4174))
   const host = process.env.HOST || (process.env.RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1')
   const server = app.listen(port, host)
-  server.on('listening', () => console.log('SBCMS is listening on http://' + host + ':' + server.address().port))
+  server.on('listening', () => {
+    console.log('SBCMS is listening on http://' + host + ':' + server.address().port + (publicEmbed ? ' (read-only public map mode)' : ''))
+  })
   server.on('error', error => { console.error(error.message); process.exitCode = 1 })
 }

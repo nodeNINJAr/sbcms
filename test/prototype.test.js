@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createApp } from '../server/index.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
-import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL } from '../src/layers.js'
-import { buildDemoMouzaPlots, extractBoundaryInfo, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
+import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL, rajukPlotUrl } from '../src/layers.js'
+import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
 test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and RAJUK boundaries', () => {
   assert.ok(Math.abs(sqmToKatha(66.8902) - 1) < 0.001)
@@ -52,6 +52,29 @@ test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and
   assert.equal(boundary.perimeterKm, 6.2)
 })
 
+test('RS boundary clicks resolve the containing plot, preferring imported cadastral data', () => {
+  const building = {
+    id: 'BW-001', name: 'Test Site', location: 'Gulshan', plotNumber: 'P-42',
+    permitNumber: 'DEMO-1', compliance: 'Compliant', construction: 'Under construction',
+    approvedFloors: 6, actualFloors: 3, approvedHeight: 19.2, actualHeight: 9.6, inspector: 'Nusrat Jahan',
+    geometry: sampleGeometries(90.412, 23.793)
+  }
+  const demo = buildDemoRsPlots([building])
+  assert.equal(demo.length, 4)
+  assert.equal(demo[0].plotNo, 'P-42/1')
+  assert.ok(demo[0].rsDag && demo[0].khatian && demo[0].jlNo && demo[0].landUse && demo[0].far)
+  assert.ok(demo[0].areaSqm > 0 && demo[0].center && demo[0].buildingId === 'BW-001')
+  const hit = findPlotAtPoint(demo, demo[2].center.lat, demo[2].center.lng)
+  assert.equal(hit.id, demo[2].id)
+  assert.equal(findPlotAtPoint(demo, 23.9, 90.5), null)
+
+  const imported = parseImportedMouzaGeoJSON(JSON.stringify({
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', properties: { PLOT_NO: 'RS-551', MOUZA_NAME: 'Gulshan', RS_DAG: '551', KHATIAN: '88' }, geometry: sampleGeometries(90.412, 23.793).plot.geometry }]
+  }))
+  assert.equal(findPlotAtPoint([...demo, ...imported], demo[0].center.lat, demo[0].center.lng).plotNo, 'RS-551')
+})
+
 test('RAJUK Masterplan tile overlays use valid HTTPS ArcGIS {z}/{y}/{x} templates', () => {
   assert.equal(RAJUK_LAYERS.length, 4)
   assert.equal(new Set(RAJUK_LAYERS.map(layer => layer.key)).size, RAJUK_LAYERS.length)
@@ -61,6 +84,12 @@ test('RAJUK Masterplan tile overlays use valid HTTPS ArcGIS {z}/{y}/{x} template
     assert.ok(layer.minZoom >= 0 && layer.minZoom <= layer.maxNativeZoom)
     assert.ok(layer.defaultOpacity > 0 && layer.defaultOpacity <= 1)
   }
+})
+
+test('RAJUK plot viewer links use longitude then latitude', () => {
+  const url = new URL(rajukPlotUrl({ lat: 23.85, lng: 90.44 }))
+  assert.equal(url.origin + url.pathname, RAJUK_MASTERPLAN_URL)
+  assert.equal(url.searchParams.get('longlat'), '90.44,23.85')
 })
 
 test('Turf calculates overlap, expansion and plot encroachment', () => {
@@ -98,6 +127,11 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   }
   const buildings = await request('/buildings')
   assert.equal(buildings.length,30)
+  const publicSites = await request('/public/map')
+  const publicSite = publicSites.find(site => site.id === buildings[0].id)
+  assert.equal(publicSite.plotNumber, buildings[0].plotNumber)
+  assert.deepEqual(Object.keys(publicSite).sort(), ['compliance', 'geometry', 'id', 'lat', 'lng', 'location', 'name', 'plotNumber'])
+  assert.equal(buildDemoRsPlots([publicSite])[0].plotNo, buildings[0].plotNumber + '/1')
   assert.equal((await request('/records/inspections')).length,60)
   const cases = await request('/records/cases')
   assert.equal(cases.filter(record => record.status === 'Potential deviation').length,10)

@@ -1,6 +1,12 @@
 export const RAJUK_MASTERPLAN_URL = 'https://masterplan.rajuk.gov.bd/'
 export const RAJUK_SERVICES_BASE = 'https://masterplan.rajuk.gov.bd/server/rest/services/Hosted'
 
+export function rajukPlotUrl({ lat, lng }) {
+  const url = new URL(RAJUK_MASTERPLAN_URL)
+  url.searchParams.set('longlat', `${lng},${lat}`)
+  return url.href
+}
+
 /**
  * Public, unauthenticated Web Mercator (EPSG:3857) cached tile layers
  * exposed by RAJUK's ArcGIS Enterprise server.

@@ -1,4 +1,4 @@
-import { area } from '@turf/turf'
+import { area, booleanPointInPolygon } from '@turf/turf'
 
 export const RAJUK_BOUNDARY_QUERY_URL = 'https://masterplan.rajuk.gov.bd/server/rest/services/Hosted/dhaka_geoPoly_3857/FeatureServer/0/query'
 
@@ -103,6 +103,21 @@ export function parseImportedMouzaGeoJSON(rawText, fallbackName = 'Imported') {
 }
 
 /**
+ * Resolves the RS plot containing a clicked WGS84 point. Imported cadastral
+ * plots take precedence over demonstration plots.
+ */
+export function findPlotAtPoint(plots, lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  const point = [lng, lat]
+  const ordered = [...plots].sort((a, b) => (b.source === 'imported' ? 1 : 0) - (a.source === 'imported' ? 1 : 0))
+  for (const plot of ordered) {
+    try { if (booleanPointInPolygon(point, plot.feature)) return plot }
+    catch { /* Skip a malformed imported polygon. */ }
+  }
+  return null
+}
+
+/**
  * Builds clearly-labeled demonstration Mouza & Plot records from existing
  * SBCMS buildings so the Mouza/Plot selector works immediately offline.
  */
@@ -147,6 +162,85 @@ export function buildDemoMouzaPlots(buildings = []) {
       buildingId: building.id
     }
   }).filter(Boolean)
+}
+
+function plotBounds(feature) {
+  const coords = feature?.geometry?.type === 'Polygon' ? feature.geometry.coordinates[0] : null
+  if (!Array.isArray(coords) || coords.length < 4) return null
+  const minLng = Math.min(...coords.map(point => point[0]))
+  const maxLng = Math.max(...coords.map(point => point[0]))
+  const minLat = Math.min(...coords.map(point => point[1]))
+  const maxLat = Math.max(...coords.map(point => point[1]))
+  // Only split axis-aligned rectangular plots; keep other shapes intact.
+  if (coords.some(([x, y]) => (x !== minLng && x !== maxLng) || (y !== minLat && y !== maxLat))) return null
+  return [minLng, minLat, maxLng, maxLat]
+}
+
+const demoLandUses = ['Residential', 'Commercial', 'Mixed use', 'Residential']
+const demoRoads = ['20 ft', '25 ft', '30 ft', '40 ft']
+
+/**
+ * Subdivides demonstration building plots into clickable RS-style cadastral
+ * parcels with Plot No, RS Dag, Khatian, JL No, area, land use and FAR.
+ * These are fictional demo values, not official RAJUK land records.
+ */
+export function buildDemoRsPlots(buildings = []) {
+  return buildings.flatMap((building, index) => {
+    const plot = building.geometry?.plot
+    if (!plot) return []
+    const rect = plotBounds(plot)
+    const cells = rect
+      ? (() => {
+        const [w, s, e, n] = rect
+        const mx = (w + e) / 2
+        const my = (s + n) / 2
+        return [[w, s, mx, my], [mx, s, e, my], [w, my, mx, n], [mx, my, e, n]]
+      })()
+      : [null]
+    return cells.map((cell, part) => {
+      const geometry = cell
+        ? { type: 'Polygon', coordinates: [[[cell[0], cell[1]], [cell[2], cell[1]], [cell[2], cell[3]], [cell[0], cell[3]], [cell[0], cell[1]]]] }
+        : plot.geometry
+      const rsDag = String(120 + index * 3 + part)
+      const props = {
+        'Plot No': rect ? `${building.plotNumber}/${part + 1}` : building.plotNumber,
+        'Mouza (Demo)': building.location,
+        'RS Dag (Demo)': rsDag,
+        'Khatian (Demo)': String(45 + index),
+        'JL No (Demo)': String(12 + (index % 9)),
+        'Sheet No (Demo)': String(1 + (index % 12)),
+        'Landuse (Demo)': demoLandUses[index % demoLandUses.length],
+        'FAR (Demo)': String(3 + (index % 4) * 0.5),
+        'Road Width (Demo)': demoRoads[(index + part) % demoRoads.length],
+        'Building ID': building.id,
+        'Building Name': building.name,
+        'Permit No': building.permitNumber,
+        'Compliance': building.compliance,
+        'Construction': building.construction,
+        'Approved Floors': building.approvedFloors,
+        'Actual Floors': building.actualFloors,
+        'Approved Height (m)': building.approvedHeight,
+        'Actual Height (m)': building.actualHeight,
+        'Inspector': building.inspector
+      }
+      const base = normalizePlotFeature({ type: 'Feature', properties: props, geometry }, index * 4 + part, 'demo')
+      if (!base) return null
+      return {
+        ...base,
+        id: `demo-rs:${building.id}:${part}`,
+        plotNo: props['Plot No'],
+        mouza: building.location,
+        rsDag,
+        khatian: props['Khatian (Demo)'],
+        jlNo: props['JL No (Demo)'],
+        sheetNo: props['Sheet No (Demo)'],
+        landUse: props['Landuse (Demo)'],
+        far: props['FAR (Demo)'],
+        roadWidth: props['Road Width (Demo)'],
+        buildingId: building.id
+      }
+    }).filter(Boolean)
+  })
 }
 
 export function extractBoundaryInfo(feature) {
