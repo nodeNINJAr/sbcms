@@ -58,6 +58,6 @@ OpenStreetMap tiles and optional RAJUK Masterplan / DAP overlays require interne
 - `server/services.js` defines the simulation adapters and their persisted response shape.
 - `server/index.js` exposes REST endpoints for buildings, scoped records, inspection evidence, analyses, integrations, session and user management. `server/validation.js` validates data and case transitions.
 
-Key endpoints include `GET /api/buildings`, `GET /api/buildings/:id` for a dossier, `GET /api/buildings/:id/deviation`, `POST /api/buildings/:id/records/:table`, and `POST /api/buildings/:id/analyses/:type`. Create or update inspection and plan attachments with multipart form data with a JSON `record` field and up to six `files` of 30 MB each. Stored files are served through `GET /api/evidence/:id`.
+Key endpoints include `GET /api/buildings`, `GET /api/buildings/:id` for a dossier, `GET /api/buildings/:id/deviation`, `POST /api/buildings/:id/records/:table`, `POST /api/buildings/:id/models`, `DELETE /api/models/:id`, and `POST /api/buildings/:id/analyses/:type`. Create or update inspection and plan attachments with multipart form data with a JSON `record` field and up to six `files` of 30 MB each. Upload a binary glTF 2.0 (`.glb`, up to 60 MB) 3D model using multipart field `model` and optional `title`. Stored files are served through `GET /api/evidence/:id`.
 
 Run `npm test` for geometry and end-to-end API tests using a temporary SQLite database.

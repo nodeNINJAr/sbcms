@@ -1,6 +1,6 @@
 import express from 'express'
 import multer from 'multer'
-import { mkdirSync, unlinkSync, existsSync } from 'node:fs'
+import { mkdirSync, unlinkSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID, randomBytes } from 'node:crypto'
@@ -14,6 +14,27 @@ const project = fileURLToPath(new URL('../', import.meta.url))
 const publicUser = 'id, name, email, role, active'
 const writable = ['permits','plans','progress','inspections','cases']
 const fileTypes = new Set(['image/jpeg','image/png','image/webp','video/mp4','video/webm','video/quicktime','application/pdf'])
+const modelMimes = new Set(['model/gltf-binary','application/octet-stream',''])
+
+function isValidGlb(filePath) {
+  let fd
+  try {
+    const size = statSync(filePath).size
+    if (size < 12) return false
+    const header = Buffer.alloc(12)
+    fd = openSync(filePath, 'r')
+    if (readSync(fd, header, 0, 12, 0) !== 12) return false
+    const magic = header.readUInt32LE(0)
+    const version = header.readUInt32LE(4)
+    const length = header.readUInt32LE(8)
+    // ASCII 'glTF' = 0x46546C67, version 2, declared total byte length matches file size.
+    return magic === 0x46546C67 && version === 2 && length === size
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
 
 export function createApp(directory = resolve(project, 'data')) {
   const store = openStore(directory)
@@ -30,6 +51,15 @@ export function createApp(directory = resolve(project, 'data')) {
     storage: multer.diskStorage({ destination: uploads, filename: (_req, _file, done) => done(null, randomUUID()) }),
     limits: { fileSize: 30 * 1024 * 1024, files: 6 },
     fileFilter: (_req, file, done) => done(fileTypes.has(file.mimetype) ? null : Object.assign(new Error('Use a JPEG, PNG, WebP, MP4, MOV, WebM or PDF file.'), { status: 400 }), fileTypes.has(file.mimetype))
+  })
+
+  const modelUpload = multer({
+    storage: multer.diskStorage({ destination: uploads, filename: (_req, _file, done) => done(null, randomUUID()) }),
+    limits: { fileSize: 60 * 1024 * 1024, files: 1 },
+    fileFilter: (_req, file, done) => {
+      const ok = /\.glb$/i.test(file.originalname || '') && modelMimes.has(file.mimetype)
+      done(ok ? null : Object.assign(new Error('Upload a valid binary glTF (.glb) 3D model file.'), { status: 400 }), ok)
+    }
   })
 
   const buildingFor = id => {
@@ -250,6 +280,41 @@ export function createApp(directory = resolve(project, 'data')) {
     saveFiles(req, previous.buildingId, table, saved.id)
     return saved
   }, 200))
+
+  api.post('/buildings/:id/models', access(), modelUpload.single('model'), (req, res) => {
+    const file = req.file
+    try {
+      assert(file, 'Select a .glb 3D model file.')
+      assert(isValidGlb(file.path), 'File is not a valid glTF 2.0 binary (.glb) model.')
+      const saved = transaction(() => {
+        const building = buildingFor(req.params.id)
+        const title = string(req.body.title?.trim() || file.originalname.replace(/\.glb$/i, ''), 'Model title', false, 120)
+        const record = insert('evidence', {
+          buildingId: building.id, parentType: 'model', parentId: building.id, title,
+          kind: 'Model', filename: file.filename, mime: 'model/gltf-binary',
+          originalName: file.originalname, size: file.size, simulated: false
+        })
+        audit(building.id, '3D model uploaded', req.user, title)
+        return record
+      })
+      res.status(201).json(saved)
+    } catch (error) {
+      if (file?.path && existsSync(file.path)) unlinkSync(file.path)
+      throw error
+    }
+  })
+
+  api.delete('/models/:id', access(), (req, res) => {
+    const record = get('evidence', req.params.id)
+    assert(record && record.kind === 'Model' && !record.simulated, '3D model not found.', 404)
+    transaction(() => {
+      db.prepare('DELETE FROM evidence WHERE id = ?').run(record.id)
+      audit(record.buildingId, '3D model removed', req.user, record.title)
+    })
+    const target = join(uploads, record.filename)
+    if (existsSync(target)) unlinkSync(target)
+    res.json({ ok: true })
+  })
 
   api.get('/evidence/:id', (req, res) => {
     const file = get('evidence', req.params.id)

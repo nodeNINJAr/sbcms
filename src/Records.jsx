@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowUpRight, Building2, CalendarDays, Check, CircleAlert, ClipboardCheck, Clock3, Download, FileText, Flag, Layers3, Pencil, Plus, Search, ShieldCheck, Wrench } from 'lucide-react'
+import { ArrowUpRight, Box, Building2, CalendarDays, Check, CircleAlert, ClipboardCheck, Clock3, Download, FileText, Flag, Layers3, Pencil, Plus, Search, ShieldCheck, Wrench } from 'lucide-react'
 import { Badge, BuildingLink, Card, Editor, Empty, Field, FileInput, NotesField, PageHeading, Loading, Select, SelectField, Table, TextField, dateLabel, stages, today, useApp, useLoad, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import { StatusFilters } from './VisualActions'
@@ -10,8 +10,8 @@ export function EvidenceFiles({ files, compact = false }) {
     const href = '/api/evidence/' + file.id
     if (compact) return <a key={file.id} className="building-link" href={href} target="_blank" rel="noreferrer">{file.title}<ArrowUpRight size={13}/></a>
     return <article key={file.id} className="evidence-item">
-      {file.kind === 'Photo' ? <img src={href} alt={file.title}/> : file.kind === 'Video' ? <video controls preload="metadata" src={href}/> : <div className="document-preview"><FileText size={34}/></div>}
-      <div><strong>{file.title}</strong><small>{file.simulated ? 'Simulated evidence' : file.kind}</small><a className="icon-button" aria-label={'Download ' + file.title} href={href + '?download=1'}><Download size={17}/></a></div>
+      {file.kind === 'Photo' ? <img src={href} alt={file.title}/> : file.kind === 'Video' ? <video controls preload="metadata" src={href}/> : file.kind === 'Model' ? <a className="document-preview model-preview" href={'#model/' + file.buildingId} aria-label={'Open ' + file.title + ' in 3D viewer'}><Box size={34}/></a> : <div className="document-preview"><FileText size={34}/></div>}
+      <div><strong>{file.title}</strong><small>{file.simulated ? 'Simulated evidence' : file.kind === 'Model' ? '3D model (.glb)' : file.kind}</small><a className="icon-button" aria-label={'Download ' + file.title} href={href + '?download=1'}><Download size={17}/></a></div>
     </article>
   })}</div>
 }

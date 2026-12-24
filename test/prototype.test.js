@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -109,7 +109,39 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   assert.equal(gisIntegration.simulated,true)
   assert.equal(gisIntegration.portalUrl,RAJUK_MASTERPLAN_URL)
   const viewer = await request('/users','POST',{name:'Test viewer',email:'viewer@example.com',role:'Viewer',password:'ViewerPass123'},201)
+  // GLB 2.0 upload, header validation, serving, RBAC and deletion
+  const uploadsBefore = readdirSync(join(directory,'uploads')).length
+  const badModel = new FormData()
+  badModel.append('model', new Blob([Buffer.from('not a real glb')], { type:'model/gltf-binary' }), 'fake.glb')
+  await request(scope + '/models','POST',badModel,400)
+  assert.equal(readdirSync(join(directory,'uploads')).length, uploadsBefore)
+
+  const jsonChunk = Buffer.from(JSON.stringify({ asset: { version: '2.0' } }))
+  const pad = (4 - (jsonChunk.length % 4)) % 4
+  const padded = Buffer.concat([jsonChunk, Buffer.alloc(pad, 0x20)])
+  const glb = Buffer.alloc(12 + 8 + padded.length)
+  glb.writeUInt32LE(0x46546C67, 0)
+  glb.writeUInt32LE(2, 4)
+  glb.writeUInt32LE(glb.length, 8)
+  glb.writeUInt32LE(padded.length, 12)
+  glb.writeUInt32LE(0x4E4F534A, 16)
+  padded.copy(glb, 20)
+  const goodModel = new FormData()
+  goodModel.append('title', 'Test massing')
+  goodModel.append('model', new Blob([glb], { type:'model/gltf-binary' }), 'massing.glb')
+  const uploadedModel = await request(scope + '/models','POST',goodModel,201)
+  assert.equal(uploadedModel.kind, 'Model')
+  assert.equal(uploadedModel.mime, 'model/gltf-binary')
+  assert.equal((await request('/evidence/' + uploadedModel.id)).headers.get('content-type'), 'model/gltf-binary')
+  assert.equal(readdirSync(join(directory,'uploads')).length, uploadsBefore + 1)
+
   await request('/login','POST',{email:viewer.email,password:'ViewerPass123'})
   await request('/buildings','POST',{},403)
-  assert.ok((await request(scope)).audit.length >= 7)
+  await request(scope + '/models','POST',goodModel,403)
+  await request('/models/' + uploadedModel.id,'DELETE',undefined,403)
+
+  await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
+  await request('/models/' + uploadedModel.id,'DELETE',undefined,200)
+  assert.equal(readdirSync(join(directory,'uploads')).length, uploadsBefore)
+  assert.ok((await request(scope)).audit.length >= 9)
 })
