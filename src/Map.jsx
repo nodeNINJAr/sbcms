@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import { area, length, lineString, polygon } from '@turf/turf'
-import { ExternalLink, Layers3, Map as MapIcon, RotateCcw, Ruler } from 'lucide-react'
+import { Crosshair, ExternalLink, Layers3, Map as MapIcon, RotateCcw, Ruler } from 'lucide-react'
 import { colors, format, Select } from './core'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL } from './layers'
 import 'leaflet/dist/leaflet.css'
@@ -19,16 +19,25 @@ export function MapLegend({ technical = false }) {
   return <div className="map-legend">{Object.entries(technical ? { 'Approved footprint': tones.approved, 'Observed footprint': tones.observed, 'Plot boundary': tones.plot, 'Outside approved': tones.outside, 'Outside plot': tones.encroachment } : colors).map(([label, color]) => <span key={label}><i style={{ backgroundColor: color }}/>{label}</span>)}</div>
 }
 
-export default function BuildingMap({ buildings = [], selected, technical = false, analysis, compact = false, controls = false }) {
+export default function BuildingMap({
+  buildings = [], selected, technical = false, analysis, compact = false, controls = false,
+  plots = [], selectedPlotId = '', onSelectPlot, boundaryFeature = null, inspectPoint = null,
+  onInspectPoint, fitPlotsKey = '', rajukRequest = null
+}) {
   const element = useRef(null)
   const map = useRef(null)
   const layers = useRef(null)
+  const plotGroup = useRef(null)
+  const boundaryGroup = useRef(null)
   const rajukGroup = useRef(null)
   const rajukTileRefs = useRef({})
+  const plotsRef = useRef(plots)
+  plotsRef.current = plots
   const [tileError, setTileError] = useState(false)
   const [rajukErrors, setRajukErrors] = useState({})
   const [zoom, setZoom] = useState(12)
   const [measure, setMeasure] = useState('')
+  const [inspecting, setInspecting] = useState(false)
   const [points, setPoints] = useState([])
   const [show, setShow] = useState({ markers: !technical, plot: true, approved: true, observed: true, outside: true, encroachment: true })
   const [rajuk, setRajuk] = useState(defaultRajuk)
@@ -52,6 +61,8 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
       maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).on('tileerror', () => setTileError(true)).on('tileload', () => setTileError(false)).addTo(instance)
     rajukGroup.current = L.layerGroup().addTo(instance)
+    boundaryGroup.current = L.layerGroup().addTo(instance)
+    plotGroup.current = L.layerGroup().addTo(instance)
     layers.current = L.layerGroup().addTo(instance)
     const onZoom = () => setZoom(Math.round(instance.getZoom() * 10) / 10)
     instance.on('zoomend', onZoom)
@@ -132,12 +143,90 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
     Object.values(rajukTileRefs.current).forEach(tile => tile.setOpacity(rajukOpacity))
   }, [rajukOpacity])
 
+  // Render live RAJUK administrative boundary polygon when queried.
+  useEffect(() => {
+    const group = boundaryGroup.current
+    if (!group) return
+    group.clearLayers()
+    if (!boundaryFeature) return
+    L.geoJSON(boundaryFeature, {
+      interactive: false,
+      style: { color: '#3b4ec9', weight: 2.5, dashArray: '8 5', fillColor: '#4c63e0', fillOpacity: 0.08 }
+    }).addTo(group)
+  }, [boundaryFeature])
+
+  // Render selectable Mouza / Plot polygons (demo or imported GeoJSON).
+  useEffect(() => {
+    const group = plotGroup.current
+    if (!group) return
+    group.clearLayers()
+    if (!plots.length || compact) return
+    plots.forEach(plot => {
+      const active = plot.id === selectedPlotId
+      const isImported = plot.source === 'imported'
+      const layer = L.geoJSON(plot.feature, {
+        style: active
+          ? { color: '#d97706', weight: 3.5, fillColor: '#f59e0b', fillOpacity: 0.32 }
+          : { color: isImported ? '#0f766e' : '#4a6b78', weight: 1.5, dashArray: isImported ? undefined : '4 3', fillColor: isImported ? '#14b8a6' : '#64748b', fillOpacity: 0.1 }
+      })
+      layer.bindTooltip(plot.plotNo + ' · ' + plot.mouza, { sticky: true, direction: 'top' })
+      if (onSelectPlot) {
+        layer.on('click', event => {
+          L.DomEvent.stopPropagation(event)
+          onSelectPlot(plot)
+        })
+      }
+      layer.addTo(group)
+    })
+  }, [plots, selectedPlotId, onSelectPlot, compact])
+
+  // Zoom smoothly to selected plot bounds when picked from the Mouza/Plot panel.
+  useEffect(() => {
+    if (!selectedPlotId || !map.current) return
+    const plot = plotsRef.current.find(item => item.id === selectedPlotId)
+    if (!plot) return
+    const bounds = L.geoJSON(plot.feature).getBounds()
+    if (bounds.isValid()) map.current.fitBounds(bounds, { padding: [48, 48], maxZoom: 18, animate: false })
+  }, [selectedPlotId])
+
+  // Refit map when user switches selected Mouza filter.
+  useEffect(() => {
+    if (!fitPlotsKey || !plotsRef.current.length || !map.current) return
+    const group = L.featureGroup(plotsRef.current.map(plot => L.geoJSON(plot.feature)))
+    const bounds = group.getBounds()
+    if (bounds.isValid()) map.current.fitBounds(bounds, { padding: [40, 40], maxZoom: 17, animate: false })
+  }, [fitPlotsKey])
+
+  // Allow parent views (e.g. Plot Inspector) to enable a RAJUK overlay and zoom to its minimum scale.
+  useEffect(() => {
+    if (!rajukRequest?.key) return
+    const def = RAJUK_LAYERS.find(item => item.key === rajukRequest.key)
+    setRajuk(prev => ({ ...prev, [rajukRequest.key]: true }))
+    if (def && map.current && map.current.getZoom() < def.minZoom) {
+      const target = rajukRequest.center ? [rajukRequest.center.lat, rajukRequest.center.lng] : map.current.getCenter()
+      map.current.setView(target, def.minZoom, { animate: false })
+    }
+  }, [rajukRequest?.seq])
+
+  // Inspect-mode pin marker
   useEffect(() => {
     const instance = map.current
-    const onClick = event => setPoints(previous => [...previous, [event.latlng.lng, event.latlng.lat]])
-    if (measure) instance.on('click', onClick)
+    if (!instance || !inspectPoint) return
+    const marker = L.circleMarker([inspectPoint.lat, inspectPoint.lng], {
+      radius: 7, color: '#3b4ec9', weight: 2.5, fillColor: '#fff', fillOpacity: 0.95
+    }).addTo(instance)
+    return () => marker.remove()
+  }, [inspectPoint])
+
+  useEffect(() => {
+    const instance = map.current
+    const onClick = event => {
+      if (measure) setPoints(previous => [...previous, [event.latlng.lng, event.latlng.lat]])
+      else if (inspecting && onInspectPoint) onInspectPoint(event.latlng.lat, event.latlng.lng)
+    }
+    if (measure || inspecting) instance.on('click', onClick)
     return () => instance.off('click', onClick)
-  }, [measure])
+  }, [measure, inspecting, onInspectPoint])
 
   useEffect(() => {
     const group = L.layerGroup().addTo(map.current)
@@ -166,7 +255,7 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
   ].filter(Boolean)
 
   return <div className={compact ? 'map-frame compact-map' : 'map-frame'}>
-    <div ref={element} className={'map-canvas ' + (measure ? 'measuring' : '')} aria-label="Interactive Dhaka map"/>
+    <div ref={element} className={'map-canvas ' + (measure || inspecting ? 'measuring' : '')} aria-label="Interactive Dhaka map"/>
     {statusMessages.length > 0 && <span className="map-offline" role="status">{statusMessages.join(' · ')}</span>}
     {activeRajuk.length > 0 && controls && <span className="map-active-source">RAJUK: {activeRajuk.map(l => l.shortLabel).join(', ')}</span>}
     {zoomBlocked.length > 0 && controls && <button type="button" className={'map-zoom-hint ' + (measure ? 'above-measure' : '')} onClick={() => zoomToLayer(Math.max(...zoomBlocked.map(l => l.minZoom)))}>
@@ -179,7 +268,10 @@ export default function BuildingMap({ buildings = [], selected, technical = fals
       <button type="button" className={'button ' + (rajuk.dapLanduse ? 'active-toggle' : '')} aria-pressed={rajuk.dapLanduse} onClick={() => toggleRajuk('dapLanduse')} title="Toggle RAJUK DAP proposed landuse overlay">
         <MapIcon size={15}/> DAP
       </button>
-      <label className="measure-tool"><Ruler size={16}/><Select aria-label="Measurement mode" value={measure} onChange={event => { setMeasure(event.target.value); setPoints([]) }} options={[[ '', 'Measure' ],[ 'distance', 'Distance' ],[ 'area', 'Area' ]]}/></label>
+      {onInspectPoint && <button type="button" className={'button ' + (inspecting ? 'active-toggle' : '')} aria-pressed={inspecting} onClick={() => { setInspecting(!inspecting); if (!inspecting) { setMeasure(''); setPoints([]) } }} title="Click anywhere on the map to query live RAJUK ward / thana boundary data">
+        <Crosshair size={15}/> Inspect
+      </button>}
+      <label className="measure-tool"><Ruler size={16}/><Select aria-label="Measurement mode" value={measure} onChange={event => { setMeasure(event.target.value); setPoints([]); if (event.target.value) setInspecting(false) }} options={[[ '', 'Measure' ],[ 'distance', 'Distance' ],[ 'area', 'Area' ]]}/></label>
       {layerOpen && <div className="layer-panel" role="group" aria-label="Map layers">
         <p className="layer-group-title">Site layers</p>
         {Object.entries(show).filter(([key]) => technical || !['outside','encroachment'].includes(key)).map(([key, value]) => <label key={key}><input type="checkbox" checked={value} onChange={event => setShow({ ...show, [key]: event.target.checked })}/> {key[0].toUpperCase() + key.slice(1)}</label>)}

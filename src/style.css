@@ -328,7 +328,7 @@ input[type=checkbox],input[type=range]{accent-color:#087d62}
 .registry-toolbar .search{min-width:165px}
 .segmented{display:inline-flex;gap:2px;padding:3px;background:#eef3f7;border:1px solid var(--line);border-radius:8px}
 .segmented button{display:inline-flex;align-items:center;gap:5px;color:#435c70;border-radius:5px;padding:5px 8px;font-size:11px;font-weight:700}
-.segmented button[aria-pressed=true]{color:#086f54;background:#fff;box-shadow:0 1px 4px #102f2914}
+.segmented button[aria-pressed=true],.segmented button[aria-selected=true]{color:#086f54;background:#fff;box-shadow:0 1px 4px #102f2914}
 .registry-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:11px;padding:0 15px 15px}
 .registry-site{display:grid;align-content:start;gap:7px;min-width:0;padding:12px;border:1px solid var(--line);border-top:3px solid var(--site-tone);border-radius:9px;background:#fbfdfe}
 .registry-site-top,.registry-site-links,.site-floors{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -405,4 +405,16 @@ progress::-moz-progress-bar{background:#137e68;border-radius:30px}
 
 .visit-panel{min-width:0;scroll-margin-top:12px}
 .registry-cards{grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr))}
+.plot-inspector-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:0 15px 15px}
+.plot-inspector-col{border:1px solid var(--line);border-radius:9px;background:#fcfdfe;min-width:0;overflow:hidden}
+.plot-col-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 15px;border-bottom:1px solid var(--line);background:#f5f9f8}
+.plot-col-head h3{font-size:14px}
+.plot-details{padding:0 15px 10px}
+.plot-raw-attrs{border-top:1px solid var(--line);margin-top:4px}
+.plot-raw-attrs summary{cursor:pointer;padding:10px 15px;font-size:12px;font-weight:750;color:#274456;background:#f7fafb}
+.plot-raw-attrs summary:hover{color:var(--green)}
+.plot-raw-attrs .table-wrap{max-height:260px;overflow:auto}
+.plot-raw-attrs table{font-size:11.5px}
+.gis-grid code,.plot-inspector-grid code{font-size:11px;background:#eef3f6;padding:1px 4px;border-radius:4px}
+@media(max-width:900px){.plot-inspector-grid{grid-template-columns:1fr}}
 @media(max-width:790px){.inspection-deep-link .visit-panel{grid-row:1}}

@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { ArrowRight, ArrowUpRight, Box, Building2, ClipboardCheck, Construction, ExternalLink, FileCheck2, FileText, Grid2X2, Image, Layers3, List, MapPin, Pencil, Plus, Radar, ScanLine, Search, ShieldCheck } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { ArrowRight, ArrowUpRight, Box, Building2, ClipboardCheck, Construction, Crosshair, ExternalLink, FileCheck2, FileText, Grid2X2, Image, Layers3, List, MapPin, Pencil, Plus, Radar, ScanLine, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
 import { Badge, BuildingLink, BuildingSelect, Card, Editor, Empty, Field, Loading, PageHeading, Select, SelectField, Table, TextField, colors, format, stages, useApp, useLoad, useMutation } from './core'
 import BuildingMap, { MapLegend } from './Map'
 import { RAJUK_MASTERPLAN_URL } from './layers'
+import { buildDemoMouzaPlots, parseImportedMouzaGeoJSON, queryRajukBoundary, sqmToDecimal, sqmToKatha } from './rajukQuery'
 import { ActionGrid } from './VisualActions'
 
 const numericFields = [
@@ -123,14 +124,217 @@ export function Registry({ id, query }) {
 
 export function GIS({ id }) {
   const { buildings, config } = useApp()
+  const [tab, setTab] = useState('sites')
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('')
   const [focus, setFocus] = useState(id || '')
+
+  // Mouza & Plot explorer state
+  const [importedPlots, setImportedPlots] = useState([])
+  const [importError, setImportError] = useState('')
+  const [mouza, setMouza] = useState('')
+  const [plotQuery, setPlotQuery] = useState('')
+  const [selectedPlotId, setSelectedPlotId] = useState('')
+  const [fitPlotsKey, setFitPlotsKey] = useState('')
+  const [rajukRequest, setRajukRequest] = useState(null)
+  const fileInputRef = useRef(null)
+
+  // Live RAJUK administrative boundary inspect state
+  const [inspectPoint, setInspectPoint] = useState(null)
+  const [boundary, setBoundary] = useState({ loading: false, error: '', data: null })
+  const inspectAbort = useRef(null)
+
   const filtered = buildings.filter(b => (!status || b.compliance === status) && [b.id,b.name,b.location].join(' ').toLowerCase().includes(query.toLowerCase()))
   const selected = filtered.find(b => b.id === focus)
+
+  const demoPlots = useMemo(() => buildDemoMouzaPlots(buildings), [buildings])
+  const allPlots = useMemo(() => [...importedPlots, ...demoPlots], [importedPlots, demoPlots])
+  const mouzas = useMemo(() => [...new Set(allPlots.map(plot => plot.mouza))].sort((a, b) => a.localeCompare(b)), [allPlots])
+  const visiblePlots = useMemo(() => {
+    const q = plotQuery.trim().toLowerCase()
+    return allPlots.filter(plot => {
+      if (mouza && plot.mouza !== mouza) return false
+      if (!q) return true
+      return [plot.plotNo, plot.mouza, plot.rsDag, plot.khatian, plot.jlNo, plot.landUse, plot.buildingId || '', Object.values(plot.attributes).join(' ')].join(' ').toLowerCase().includes(q)
+    })
+  }, [allPlots, mouza, plotQuery])
+  const selectedPlot = useMemo(() => allPlots.find(plot => plot.id === selectedPlotId) || null, [allPlots, selectedPlotId])
+
+  const inspectLocation = useCallback(async (lat, lng) => {
+    if (inspectAbort.current) inspectAbort.current.abort()
+    const controller = new AbortController()
+    inspectAbort.current = controller
+    setInspectPoint({ lat, lng })
+    setBoundary({ loading: true, error: '', data: null })
+    setTab('mouza')
+    try {
+      const result = await queryRajukBoundary(lat, lng, controller.signal)
+      if (!controller.signal.aborted) {
+        setBoundary({ loading: false, error: result ? '' : 'No RAJUK boundary polygon found at this point.', data: result })
+      }
+    } catch (failure) {
+      if (failure.name !== 'AbortError') {
+        setBoundary({ loading: false, error: failure.message || 'Could not reach RAJUK public boundary service.', data: null })
+      }
+    }
+  }, [])
+
+  const handleSelectPlot = useCallback(plot => {
+    setSelectedPlotId(plot.id)
+    setTab('mouza')
+    if (plot.buildingId) setFocus(plot.buildingId)
+  }, [])
+
+  const handleMouzaChange = value => {
+    setMouza(value)
+    setSelectedPlotId('')
+    setFitPlotsKey(value ? value + ':' + Date.now() : '')
+  }
+
+  const handleImportGeoJSON = async event => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setImportError('')
+    try {
+      const text = await file.text()
+      const fallback = file.name.replace(/\.(geo)?json$/i, '').replace(/[_-]+/g, ' ').trim() || 'Imported Mouza'
+      const parsed = parseImportedMouzaGeoJSON(text, fallback)
+      setImportedPlots(prev => [...parsed, ...prev])
+      setMouza(parsed[0].mouza)
+      setSelectedPlotId('')
+      setFitPlotsKey(parsed[0].mouza + ':' + Date.now())
+      setTab('mouza')
+    } catch (failure) {
+      setImportError(failure.message || 'Could not read GeoJSON file.')
+    }
+  }
+
+  const overlayRsMauza = plot => {
+    setRajukRequest({ key: 'rsMauza', center: plot?.center || (selected ? { lat: selected.lat, lng: selected.lng } : null), seq: Date.now() })
+  }
+
+  const showDetailsCard = Boolean(selectedPlot || inspectPoint || boundary.loading || boundary.error || boundary.data)
+
   return <>
-    <PageHeading title="GIS Monitoring" detail="Explore Dhaka’s building sites, footprints and optional RAJUK Masterplan / DAP overlays." action={<><a className="button" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer"><ExternalLink size={15}/> RAJUK Masterplan</a>{id && <BuildingLink buildingId={id}>Building dossier</BuildingLink>}</>}/>
-    <div className="gis-grid"><Card title="Dhaka Site Map" detail="Toggle DAP, boundaries, roads or RS Mauza (z16+) in Layers"><BuildingMap buildings={filtered} selected={selected} controls/><MapLegend/></Card><Card title="Building Sites" detail={filtered.length + ' records'}><div className="stack pad"><label className="search"><Search size={16}/><input aria-label="Search map sites" placeholder="Search name, ID or area" value={query} onChange={e => setQuery(e.target.value)}/></label><Select aria-label="Map compliance filter" value={status} onChange={e => setStatus(e.target.value)} options={[[ '', 'All compliance statuses' ], ...config.compliance]}/>{focus && <button className="button small" onClick={() => setFocus('')}>Show all sites</button>}</div><div className="site-list">{filtered.length ? filtered.map(b => <button key={b.id} className={selected?.id === b.id ? 'selected' : ''} onClick={() => setFocus(b.id)}><span><strong>{b.name}</strong><small>{b.id} · {b.location}</small></span><Badge>{b.compliance}</Badge></button>) : <Empty>No matching sites.</Empty>}</div></Card></div>
+    <PageHeading title="GIS Monitoring" detail="Explore Dhaka’s building sites, selectable Mouza plots, and live RAJUK boundary data." action={<><a className="button" href={RAJUK_MASTERPLAN_URL} target="_blank" rel="noreferrer"><ExternalLink size={15}/> RAJUK Masterplan</a>{id && <BuildingLink buildingId={id}>Building dossier</BuildingLink>}</>}/>
+    <div className="gis-grid">
+      <Card title="Dhaka Site Map" detail="Click Inspect for live RAJUK ward/thana data, or switch to Mouza & Plot to pick a plot">
+        <BuildingMap
+          buildings={filtered}
+          selected={selected}
+          controls
+          plots={visiblePlots}
+          selectedPlotId={selectedPlotId}
+          onSelectPlot={handleSelectPlot}
+          boundaryFeature={boundary.data?.feature || null}
+          inspectPoint={inspectPoint}
+          onInspectPoint={inspectLocation}
+          fitPlotsKey={fitPlotsKey}
+          rajukRequest={rajukRequest}
+        />
+        <MapLegend/>
+      </Card>
+      <Card title={tab === 'sites' ? 'Building Sites' : 'Mouza & Plot Explorer'} detail={tab === 'sites' ? filtered.length + ' records' : visiblePlots.length + ' plots · ' + mouzas.length + ' mouzas'} action={<div className="segmented" role="tablist" aria-label="GIS sidebar mode">
+        <button type="button" role="tab" aria-selected={tab === 'sites'} aria-pressed={tab === 'sites'} onClick={() => setTab('sites')}>Sites</button>
+        <button type="button" role="tab" aria-selected={tab === 'mouza'} aria-pressed={tab === 'mouza'} onClick={() => setTab('mouza')}>Mouza &amp; Plot</button>
+      </div>}>
+        {tab === 'sites' ? <>
+          <div className="stack pad">
+            <label className="search"><Search size={16}/><input aria-label="Search map sites" placeholder="Search name, ID or area" value={query} onChange={e => setQuery(e.target.value)}/></label>
+            <Select aria-label="Map compliance filter" value={status} onChange={e => setStatus(e.target.value)} options={[[ '', 'All compliance statuses' ], ...config.compliance]}/>
+            {focus && <button type="button" className="button small" onClick={() => setFocus('')}>Show all sites</button>}
+          </div>
+          <div className="site-list">{filtered.length ? filtered.map(b => <button type="button" key={b.id} className={selected?.id === b.id ? 'selected' : ''} onClick={() => setFocus(b.id)}><span><strong>{b.name}</strong><small>{b.id} · {b.location}</small></span><Badge>{b.compliance}</Badge></button>) : <Empty>No matching sites.</Empty>}</div>
+        </> : <>
+          <div className="stack pad">
+            <Field label="Select Mouza"><Select aria-label="Select Mouza" value={mouza} onChange={e => handleMouzaChange(e.target.value)} options={[['', 'All mouzas (' + mouzas.length + ')'], ...mouzas.map(name => [name, name + ' (' + allPlots.filter(p => p.mouza === name).length + ')'])]}/></Field>
+            <label className="search"><Search size={16}/><input aria-label="Search plot number or Dag" placeholder="Search Plot No, Dag or Khatian" value={plotQuery} onChange={e => setPlotQuery(e.target.value)}/></label>
+            <div className="filters">
+              <input ref={fileInputRef} type="file" accept=".geojson,.json,application/geo+json,application/json" hidden onChange={handleImportGeoJSON}/>
+              <button type="button" className="button small" onClick={() => fileInputRef.current?.click()}><Upload size={14}/> Import Mouza GeoJSON</button>
+              {importedPlots.length > 0 && <button type="button" className="button small" onClick={() => { setImportedPlots([]); setMouza(''); setSelectedPlotId('') }}><Trash2 size={14}/> Clear imported</button>}
+            </div>
+            {importError && <p className="error" role="alert" style={{ margin: 0 }}>{importError}</p>}
+          </div>
+          <div className="site-list">{visiblePlots.length ? visiblePlots.map(plot => <button type="button" key={plot.id} className={selectedPlotId === plot.id ? 'selected' : ''} onClick={() => handleSelectPlot(plot)}>
+            <span><strong>{plot.plotNo}{plot.rsDag ? ' · Dag ' + plot.rsDag : ''}</strong><small>{plot.mouza}{plot.areaSqm ? ' · ' + format(plot.areaSqm, 0) + ' m²' : ''}</small></span>
+            <Badge>{plot.source === 'imported' ? 'Imported' : 'Demo'}</Badge>
+          </button>) : <Empty>No matching plots.</Empty>}</div>
+          <div className="notice" style={{ marginTop: 10 }}>
+            Public RAJUK <code>RS_Mauza_Tiles_Final</code> tiles are display-only; <code>rajuk_db</code> plot attributes require an authorized token. Import a GeoJSON file for real cadastral plots, or click <strong>Inspect</strong> on the map for live RAJUK ward/thana data.
+          </div>
+        </>}
+      </Card>
+    </div>
+
+    {showDetailsCard && <Card className="section-gap" title="Selected Plot & RAJUK Location Details" action={<button type="button" className="icon-button" aria-label="Close details" onClick={() => { setSelectedPlotId(''); setInspectPoint(null); setBoundary({ loading: false, error: '', data: null }) }}><X size={17}/></button>}>
+      <div className="plot-inspector-grid">
+        <div className="plot-inspector-col">
+          <div className="plot-col-head">
+            <h3>Plot details</h3>
+            {selectedPlot && <Badge>{selectedPlot.source === 'imported' ? 'Imported GeoJSON' : 'Demo plot data'}</Badge>}
+          </div>
+          {selectedPlot ? <>
+            <dl className="details plot-details">
+              {[
+                ['Plot No', selectedPlot.plotNo],
+                ['Mouza', selectedPlot.mouza],
+                ['RS Dag', selectedPlot.rsDag || '—'],
+                ['Khatian', selectedPlot.khatian || '—'],
+                ['JL No', selectedPlot.jlNo || '—'],
+                ['Sheet No', selectedPlot.sheetNo || '—'],
+                ['Land use / Zone', selectedPlot.landUse || '—'],
+                ['FAR', selectedPlot.far || '—'],
+                ['Road width', selectedPlot.roadWidth || '—'],
+                ['Plot area', selectedPlot.areaSqm ? format(selectedPlot.areaSqm, 1) + ' m² · ' + format(sqmToKatha(selectedPlot.areaSqm), 2) + ' katha · ' + format(sqmToDecimal(selectedPlot.areaSqm), 2) + ' dec' : '—']
+              ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+            <div className="filters pad">
+              <button type="button" className="button small" onClick={() => overlayRsMauza(selectedPlot)}><Layers3 size={14}/> Overlay RS Mauza (z16+)</button>
+              {selectedPlot.center && <button type="button" className="button small primary" onClick={() => inspectLocation(selectedPlot.center.lat, selectedPlot.center.lng)}><Crosshair size={14}/> Query RAJUK ward / thana</button>}
+              {selectedPlot.buildingId && <>
+                <a className="button small" href={'#registry/' + selectedPlot.buildingId}><Building2 size={14}/> Dossier</a>
+                <a className="button small" href={'#deviation/' + selectedPlot.buildingId}><ScanLine size={14}/> Deviation</a>
+                <a className="button small" href={'#model/' + selectedPlot.buildingId}><Box size={14}/> 3D Model</a>
+              </>}
+            </div>
+            <details className="plot-raw-attrs" open>
+              <summary>All plot attributes ({Object.keys(selectedPlot.attributes).length})</summary>
+              <Table rows={Object.entries(selectedPlot.attributes).map(([key, value]) => ({ id: key, key, value: value == null || value === '' ? '—' : String(value) }))} columns={[['Field', r => r.key], ['Value', r => r.value]]}/>
+            </details>
+          </> : <Empty>Select a plot from the Mouza &amp; Plot list or click a plot polygon on the map.</Empty>}
+        </div>
+
+        <div className="plot-inspector-col">
+          <div className="plot-col-head">
+            <h3>RAJUK administrative boundary</h3>
+            <Badge>{boundary.data ? 'Live · RAJUK public' : 'Public FeatureServer'}</Badge>
+          </div>
+          {boundary.loading && <Loading/>}
+          {boundary.error && <p className="error" role="alert">{boundary.error}</p>}
+          {boundary.data && <>
+            <dl className="details plot-details">
+              {[
+                ['Division', boundary.data.info.division ? boundary.data.info.division + ' (' + boundary.data.info.divisionGeocode + ')' : '—'],
+                ['District', boundary.data.info.district ? boundary.data.info.district + ' (' + boundary.data.info.districtGeocode + ')' : '—'],
+                ['City corporation', boundary.data.info.city || '—'],
+                ['Upazila / Thana', boundary.data.info.upazilaThana ? boundary.data.info.upazilaThana + ' (' + boundary.data.info.upazilaGeocode + ')' : '—'],
+                ['Municipality', boundary.data.info.municipality || '—'],
+                ['Union / Ward', boundary.data.info.unionWard || '—'],
+                ['Zone geocode', boundary.data.info.zoneGeocode || '—'],
+                ['Union geocode', boundary.data.info.unionGeocode || '—'],
+                ['Boundary area', boundary.data.info.areaSqKm ? format(boundary.data.info.areaSqKm, 3) + ' km²' : '—'],
+                ['Perimeter', boundary.data.info.perimeterKm ? format(boundary.data.info.perimeterKm, 2) + ' km' : '—'],
+                ['Inspected point', inspectPoint ? inspectPoint.lat.toFixed(5) + ', ' + inspectPoint.lng.toFixed(5) : '—']
+              ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+            <p className="method">Source: <code>Hosted/dhaka_geoPoly_3857/FeatureServer/0</code> on <code>masterplan.rajuk.gov.bd</code>. Dashed indigo outline highlights the returned boundary polygon on the map.</p>
+          </>}
+          {!boundary.loading && !boundary.error && !boundary.data && <Empty>Click <strong>Inspect</strong> on the map or <strong>Query RAJUK ward / thana</strong> to fetch live administrative data.</Empty>}
+        </div>
+      </div>
+    </Card>}
   </>
 }
 

@@ -6,6 +6,51 @@ import { test } from 'node:test'
 import { createApp } from '../server/index.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL } from '../src/layers.js'
+import { buildDemoMouzaPlots, extractBoundaryInfo, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
+
+test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and RAJUK boundaries', () => {
+  assert.ok(Math.abs(sqmToKatha(66.8902) - 1) < 0.001)
+  assert.ok(Math.abs(sqmToDecimal(40.4686) - 1) < 0.001)
+  const imported = parseImportedMouzaGeoJSON(JSON.stringify({
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      properties: { PLOT_NO: '104', MOUZA_NAME: 'Dhanmondi', RS_DAG: '551', KHATIAN: '88', JL_NO: '14', LANDUSE: 'Residential', FAR: '3.5', CUSTOM_FIELD: 'Verified' },
+      geometry: sampleGeometries(90.373, 23.746).plot.geometry
+    }]
+  }))
+  assert.equal(imported.length, 1)
+  assert.equal(imported[0].plotNo, '104')
+  assert.equal(imported[0].mouza, 'Dhanmondi')
+  assert.equal(imported[0].rsDag, '551')
+  assert.equal(imported[0].khatian, '88')
+  assert.equal(imported[0].landUse, 'Residential')
+  assert.equal(imported[0].attributes.CUSTOM_FIELD, 'Verified')
+  assert.ok(imported[0].areaSqm > 0 && imported[0].center)
+  assert.throws(() => parseImportedMouzaGeoJSON('{"type":"Point","coordinates":[90,23]}'))
+
+  const demo = buildDemoMouzaPlots([{
+    id: 'BW-001', name: 'Test Site', location: 'Gulshan', plotNumber: 'P-42',
+    permitNumber: 'DEMO-1', compliance: 'Compliant', construction: 'Under construction',
+    approvedFloors: 6, actualFloors: 3, approvedHeight: 19.2, actualHeight: 9.6, inspector: 'Nusrat Jahan',
+    geometry: sampleGeometries(90.412, 23.793)
+  }])
+  assert.equal(demo.length, 1)
+  assert.equal(demo[0].plotNo, 'P-42')
+  assert.equal(demo[0].mouza, 'Gulshan')
+  assert.equal(demo[0].buildingId, 'BW-001')
+
+  const boundary = extractBoundaryInfo({
+    properties: {
+      division_name: 'Dhaka', division_geocode: '30', district_name: 'Dhaka', district_geocode: '3026',
+      city_name: 'Dhaka North City Corporation', upazila_thana_name: 'Cantonment', upazila_geocode: '30262508',
+      union_ward_name: 'Ward No. 98', zone_geocode: '3026250801', SHAPE__Area: 2_500_000, SHAPE__Length: 6200
+    }
+  })
+  assert.equal(boundary.city, 'Dhaka North City Corporation')
+  assert.equal(boundary.areaSqKm, 2.5)
+  assert.equal(boundary.perimeterKm, 6.2)
+})
 
 test('RAJUK Masterplan tile overlays use valid HTTPS ArcGIS {z}/{y}/{x} templates', () => {
   assert.equal(RAJUK_LAYERS.length, 4)
