@@ -20,6 +20,7 @@ function BuildingEditor({ building, onClose }) {
   const { config } = useApp()
   const { save } = useMutation()
   const record = building || defaults
+  const [construction, setConstruction] = useState(record.construction)
   return <Editor title={building ? 'Edit ' + building.id : 'Register a building'} onClose={onClose} onSave={async fields => {
     const values = Object.fromEntries(fields)
     for (const key of ['approvedSetbacks','actualSetbacks']) values[key] = Object.fromEntries(sides.map(side => [side, values[key + side]]))
@@ -31,7 +32,9 @@ function BuildingEditor({ building, onClose }) {
   }}>
     {[['name','Building name'],['location','Location'],['plotNumber','Plot number'],['permitNumber','Permit number']].map(([name,label]) => <TextField key={name} name={name} label={label} record={record}/>)}
     {numericFields.map(([name,label,min,max,step = 'any']) => <TextField key={name} name={name} label={label} type="number" min={min} max={max} step={step} record={record}/>)}
-    <SelectField name="construction" label="Construction status" record={record} options={config.construction}/>
+    <SelectField name="construction" label="Construction status" options={config.construction} value={construction} onChange={event => setConstruction(event.target.value)} defaultValue={undefined}/>
+    <TextField name="monitoringStartedOn" label="Satellite monitoring start (optional)" type="date" record={record} required={false}/>
+    {construction === 'Completed' && <TextField name="completedOn" label="Project completion date" type="date" max={new Date().toISOString().slice(0, 10)} record={record} required={false}/>}
     <SelectField name="compliance" label="Compliance status" record={record} options={config.compliance.filter(status => status !== 'Confirmed violation' || record.compliance === status)}/>
     <SelectField name="inspector" label="Assigned inspector" record={record} options={[...new Set([...(record.inspector ? [record.inspector] : []), ...config.inspectors])]} required/>
     {['approvedSetbacks','actualSetbacks'].map((key,i) => sides.map(side => <TextField key={key+side} name={key+side} label={(i ? 'Measured ' : 'Approved ') + side.toLowerCase() + ' setback (m)'} type="number" min="0" step="any" record={{ [key+side]: record[key][side] }}/>))}

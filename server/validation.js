@@ -1,6 +1,7 @@
 import { booleanValid, area } from '@turf/turf'
 import { sampleGeometries } from './spatial.js'
 import { categories, checklist, stages } from './demo.js'
+import { activityFindings, heightAboveGround } from '../shared/constructionMonitoring.js'
 
 export const construction = ['Planned','Under construction','Completed','On hold']
 export const compliance = ['Compliant','Needs review','Confirmed violation','Pending review']
@@ -60,10 +61,32 @@ export function imageryValues(body, type, hasBaseline) {
   assert(!extent || (extent.west < extent.east && extent.south < extent.north), 'Enter a west/south corner and an east/north corner with a positive extent.')
   const height = type === 'drone' ? string(body.reportedHeight ?? '', 'Height from survey report', true, 40) : ''
   const reportedHeight = height ? number(height, 'Height from survey report', 0, 1500) : null
+  const activityFinding = type === 'satellite' && body.activityFinding
+    ? choice(body.activityFinding, activityFindings, 'activity finding') : null
   return {
     source: string(body.source, 'Imagery source or flight reference', false, 160),
-    captureDate, baselineDate, extent, reportedHeight,
+    captureDate, baselineDate, extent, reportedHeight, activityFinding,
     notes: string(body.notes ?? '', 'Review notes', true)
+  }
+}
+
+export function heightMeasurementValues(body) {
+  const captureDate = date(body.captureDate)
+  assert(captureDate <= new Date().toISOString().slice(0, 10), 'The measurement date must be today or earlier.')
+  const groundElevation = number(body.groundElevation, 'Ground elevation', -500, 9000)
+  const topElevation = number(body.topElevation, 'Roof or top slab elevation', -500, 9000)
+  assert(topElevation >= groundElevation, 'Roof or top slab elevation must be at or above the ground elevation.')
+  const reportedHeight = heightAboveGround(topElevation, groundElevation)
+  assert(reportedHeight <= 1500, 'The calculated building height is out of range.')
+  const uncertainty = body.uncertainty == null || body.uncertainty === '' ? null
+    : number(body.uncertainty, 'Height uncertainty', 0, 1500)
+  return {
+    captureDate, groundElevation, topElevation, reportedHeight, uncertainty,
+    method: choice(body.method, ['Drone survey', 'Field survey'], 'measurement method'),
+    referencePoint: string(body.referencePoint, 'Building section or measurement point', false, 120),
+    datum: string(body.datum, 'Shared vertical datum or benchmark', false, 120),
+    source: string(body.source, 'Survey reference', false, 160),
+    notes: string(body.notes ?? '', 'Measurement notes', true)
   }
 }
 
@@ -83,6 +106,14 @@ function polygonFeature(feature, label) {
 export function buildingValues(body, previous) {
   const lat = number(body.lat, 'Latitude', -85, 85)
   const lng = number(body.lng, 'Longitude', -180, 180)
+  const constructionStatus = choice(body.construction, construction, 'construction status')
+  const monitoringStart = body.monitoringStartedOn === undefined ? previous?.monitoringStartedOn : body.monitoringStartedOn
+  const monitoringStartedOn = monitoringStart ? date(monitoringStart) : null
+  const today = new Date().toISOString().slice(0, 10)
+  const completion = body.completedOn || (previous?.construction === 'Completed' ? previous.completedOn : today)
+  const completedOn = constructionStatus === 'Completed' && completion ? date(completion) : null
+  assert(!completedOn || completedOn <= today, 'The completion date must be today or earlier.')
+  assert(!completedOn || !monitoringStartedOn || monitoringStartedOn <= completedOn, 'Satellite monitoring must start on or before completion.')
   const geometry = body.geometry ? {
     plot: polygonFeature(body.geometry.plot, 'Plot'),
     approved: polygonFeature(body.geometry.approved, 'Approved footprint'),
@@ -106,7 +137,8 @@ export function buildingValues(body, previous) {
     approvedHeight: number(body.approvedHeight, 'Approved height', 1, 1000),
     actualHeight: number(body.actualHeight, 'Actual height', 0, 1000),
     plotArea: number(body.plotArea, 'Plot area', 1, 100000000),
-    construction: choice(body.construction, construction, 'construction status'),
+    construction: constructionStatus, monitoringStartedOn, completedOn,
+    completionInspectionId: constructionStatus === 'Completed' ? body.completionInspectionId || null : null,
     compliance: choice(body.compliance, compliance, 'compliance status'),
     inspector: string(body.inspector, 'Inspector', false, 120),
     approvedSetbacks: setbacks('approvedSetbacks'), actualSetbacks: setbacks('actualSetbacks')

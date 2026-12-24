@@ -1,9 +1,13 @@
-import { useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Download, Play, Plus, Radar, ScanLine, ShieldCheck, Upload } from 'lucide-react'
-import { Badge, BuildingLink, Card, Editor, Empty, Field, NotesField, Table, TextField, dateLabel, format, useApp, useMutation } from './core'
+import { Badge, BuildingLink, Card, Editor, Empty, Field, Loading, NotesField, Table, TextField, dateLabel, format, useApp, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import BuildingMap, { MapLegend } from './Map'
 import DroneVideoComparison from './DroneVideoComparison'
+import HeightMonitoring from './HeightMonitoring'
+import { activityFindings } from '../shared/constructionMonitoring'
+
+const SatelliteCalendar = lazy(() => import('./SatelliteCalendar'))
 
 export function Comparison({ analysis, interactive = true }) {
   const [exceptions, setExceptions] = useState(false)
@@ -106,6 +110,7 @@ function ImageryUpload({ building, type, video, onClose, onSaved }) {
     <TextField name="baselineDate" label="Baseline capture date" type="date" required={bothRequired}/>
     <Field label={video ? 'Baseline video' : drone ? 'Baseline orthomosaic (optional)' : 'Baseline image'}><input type="file" name="baseline" accept={accept} required={bothRequired}/></Field>
     {drone && <TextField name="reportedHeight" label="Height from survey report (m)" type="number" step="any" min="0" max="1500" required={false}/>}
+    {!drone && <SelectField name="activityFinding" label="Visual activity assessment" options={[[ '', 'Not assessed' ], ...activityFindings]}/>}
     <NotesField name="notes" label="Review notes"/>
     {!video && <details className="wide survey-coordinates">
       <summary>Current image map extent (optional)</summary>
@@ -180,6 +185,7 @@ function ImageryWorkspace({ type, dossier, record }) {
   return <>
     <Card title={title} detail={uploaded ? record.source : building.name} action={<div className="filters">
       <Badge>{video ? 'Uploaded videos' : uploaded ? 'Uploaded imagery' : 'Demonstration imagery'}</Badge>
+      {record?.activityFinding && <Badge>{record.activityFinding}</Badge>}
       {video && <a className="button small" href={evidenceUrl(baselineId) + '?download=1'}><Download size={14}/> Baseline video</a>}
       {uploaded && <a className="button small" href={evidenceUrl(currentId) + '?download=1'}><Download size={14}/> {video ? 'Current video' : 'Download current image'}</a>}
     </div>}>
@@ -207,7 +213,7 @@ function ImageryWorkspace({ type, dossier, record }) {
 }
 
 export function AnalysisService({ module, dossier, query }) {
-  const { building, analyses, analysis } = dossier
+  const { building, analyses, analysis, progress } = dossier
   const { user } = useApp()
   const { requireWrite, save } = useMutation()
   const workspace = useRef(null)
@@ -215,10 +221,13 @@ export function AnalysisService({ module, dossier, query }) {
   const [error, setError] = useState('')
   const [uploadMode, setUploadMode] = useState(null)
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(query).get('review') || '')
+  const [showCalendar, setShowCalendar] = useState(() => module === 'remote' && new URLSearchParams(query).get('view') === 'satellite')
   const [type, title, description] = analysisModules[module]
   const records = analyses.filter(item => item.type === type && (item.simulated !== false || user))
   const imagery = type !== 'ai'
-  const selected = records.find(item => item.id === selectedId) || records[0]
+  const comparisons = records.filter(item => item.mediaType !== 'height')
+  const selected = records.find(item => item.id === selectedId) || comparisons[0] || records[0]
+  const viewingHeight = selected?.mediaType === 'height'
   const run = () => requireWrite(async () => {
     setBusy(true)
     setError('')
@@ -234,18 +243,30 @@ export function AnalysisService({ module, dossier, query }) {
 
   return <>
     <ScopedHeading title={title} detail={description} id={building.id} module={module} action={<>
-      <button className={'button' + (imagery ? '' : ' primary')} disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>
-      {imagery && <button className={'button' + (type === 'drone' ? '' : ' primary')} onClick={() => requireWrite(() => setUploadMode('image'))}>
+      {!showCalendar && <button className={'button' + (imagery ? '' : ' primary')} disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>}
+      {imagery && !showCalendar && <button className={'button' + (type === 'drone' ? '' : ' primary')} onClick={() => requireWrite(() => setUploadMode('image'))}>
         <Upload size={16}/> {type === 'drone' ? 'Add drone survey' : 'Add imagery review'}
       </button>}
       {type === 'drone' && <button className="button primary" onClick={() => requireWrite(() => setUploadMode('video'))}>
         <Upload size={16}/> Add video comparison
       </button>}
     </>}/>
+    {type === 'satellite' && <div className="segmented satellite-workspace-tabs" role="group" aria-label="Remote sensing workspace">
+      <button type="button" aria-pressed={!showCalendar} onClick={() => setShowCalendar(false)}>Imagery reviews</button>
+      <button type="button" aria-pressed={showCalendar} onClick={() => setShowCalendar(true)}>Satellite calendar</button>
+    </div>}
+    {showCalendar ? <Suspense fallback={<Loading/>}>
+      <SatelliteCalendar building={building} progress={progress}
+        renderComparison={captures => <Imagery key={captures.map(capture => capture.label).join(':')} captures={captures}/>}
+        onSaved={id => { setSelectedId(id); setShowCalendar(false) }}/>
+    </Suspense> : <>
     {error && <p className="error" role="alert">{error}</p>}
+    {type === 'drone' && <div className="bottom-gap"><HeightMonitoring building={building}
+      records={records.filter(item => item.mediaType === 'height')}
+      currentId={viewingHeight ? selected.id : null} onSelect={setSelectedId}/></div>}
     {imagery && selected?.simulated && <div className="notice bottom-gap" role="status">Simulation result: {selected.change}. {selected.notes}</div>}
     {imagery ? <div ref={workspace} className="imagery-workspace">
-      <ImageryWorkspace key={selected?.id || 'demo'} type={type} dossier={dossier} record={selected}/>
+      {!viewingHeight && <ImageryWorkspace key={selected?.id || 'demo'} type={type} dossier={dossier} record={selected}/>}
     </div> : <>
       <div className="notice bottom-gap">Simulated service. Review findings in the field before confirming a violation.</div>
       <Card title="Latest Result" detail={selected?.notes || 'Run the simulation to create a result.'}>
@@ -255,10 +276,10 @@ export function AnalysisService({ module, dossier, query }) {
       </Card>
     </>}
     <Card className="section-gap" title={imagery ? 'Review History' : 'Run History'} action={<BuildingLink buildingId={building.id}/>}>
-      <Table rows={records} empty={imagery ? 'No imagery reviews or simulations for this building.' : 'No simulation runs for this building.'} columns={[
+      <Table rows={comparisons} empty={imagery ? 'No imagery reviews or simulations for this building.' : 'No simulation runs for this building.'} columns={[
         ['Recorded', item => dateLabel(item.date)],
         ['Source', item => item.source || 'Simulation'],
-        ['Finding / capture', item => item.captureDate ? dateLabel(item.captureDate) : item.change],
+        ['Finding / capture', item => item.captureDate ? [dateLabel(item.captureDate), item.activityFinding].filter(Boolean).join(' · ') : item.change],
         ['Outside approval', item => {
           const area = item.footprint?.outsideArea ?? item.outsideArea
           return area == null ? '—' : format(area) + ' m²'
@@ -271,5 +292,6 @@ export function AnalysisService({ module, dossier, query }) {
       ]}/>
     </Card>
     {uploadMode && <ImageryUpload building={building} type={type} video={uploadMode === 'video'} onClose={() => setUploadMode(null)} onSaved={setSelectedId}/>}
+    </>}
   </>
 }

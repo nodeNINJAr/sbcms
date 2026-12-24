@@ -8,7 +8,7 @@ import { openStore, collections, roles, hash, verify } from './store.js'
 import { analyze } from './spatial.js'
 import { categories, checklist } from './demo.js'
 import { imageryMeasurements, simulateAnalysis, simulateIntegration, serviceNames, providers } from './services.js'
-import { assert, buildingValues, choice, string, recordValues, imageryValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
+import { assert, buildingValues, choice, string, recordValues, imageryValues, heightMeasurementValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const publicUser = 'id, name, email, role, active'
@@ -270,6 +270,7 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
   api.post('/buildings', access(), (req, res) => res.status(201).json(transaction(() => {
     const maximum = list('buildings').reduce((max, building) => Math.max(max, Number(building.id.slice(3))), 0)
     assert(req.body.compliance !== 'Confirmed violation', 'Confirm violations through a field-verified compliance case.')
+    assert(req.body.construction !== 'Completed', 'Register the building and obtain an approved completion inspection before marking it complete.')
     const building = insert('buildings', { ...buildingValues(req.body), id: 'BW-' + String(maximum + 1).padStart(3, '0') })
     insert('permits', { buildingId: building.id, number: building.permitNumber, date: new Date().toISOString().slice(0, 10), status: 'Draft', notes: '' })
     audit(building.id, 'Building registered', req.user)
@@ -282,7 +283,22 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     const hasPotential = cases.some(record => record.status === 'Potential deviation')
     const required = hasConfirmed ? 'Confirmed violation' : hasPotential ? 'Needs review' : null
     assert(required ? req.body.compliance === required : req.body.compliance !== 'Confirmed violation', 'Update the active compliance case to change this status.')
-    const building = update('buildings', previous.id, buildingValues(req.body, previous))
+    const input = { ...req.body }
+    if (input.construction === 'Completed') {
+      const inspectionId = input.completionInspectionId || previous.completionInspectionId
+      if (previous.construction !== 'Completed' || inspectionId) {
+        const visit = typeof inspectionId === 'string' && get('inspections', inspectionId)
+        assert(visit?.buildingId === previous.id && visit.status === 'Passed' && visit.approval?.status === 'Approved',
+          'Select an administrator-approved passed inspection for this building to confirm completion.', 409)
+        input.completionInspectionId = visit.id
+        input.completedOn = input.completedOn || previous.completedOn || visit.date
+        assert(input.completedOn <= visit.date, 'Completion cannot be dated after the inspection that confirms it.')
+        if (visit.id !== previous.completionInspectionId) {
+          audit(previous.id, 'Construction completion confirmed', req.user, visit.date + ' · ' + visit.id)
+        }
+      }
+    }
+    const building = update('buildings', previous.id, buildingValues(input, previous))
     const permit = list('permits', building.id)[0]
     if (permit && permit.number !== building.permitNumber) update('permits', permit.id, { ...permit, number: building.permitNumber })
     audit(building.id, 'Building updated', req.user, previous.compliance !== building.compliance ? previous.compliance + ' → ' + building.compliance : '')
@@ -550,6 +566,17 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
 
   api.post('/buildings/:id/analyses/:type/imagery', access(), imageryUpload.fields(captureFiles), (req, res) => saveCaptureReview(req, res))
   api.post('/buildings/:id/analyses/drone/videos', access(), videoComparisonUpload.fields(captureFiles), (req, res) => saveCaptureReview(req, res, true))
+
+  api.post('/buildings/:id/analyses/drone/height', access(), (req, res) => res.status(201).json(transaction(() => {
+    const building = buildingFor(req.params.id)
+    const values = heightMeasurementValues(req.body || {})
+    const result = insert('analyses', {
+      buildingId: building.id, type: 'drone', mediaType: 'height', simulated: false,
+      date: new Date().toISOString().slice(0, 10), approvedHeight: building.approvedHeight, ...values
+    })
+    audit(building.id, 'Height measurement recorded', req.user, values.captureDate + ' · ' + values.reportedHeight + ' m')
+    return result
+  })))
   
   api.post('/buildings/:id/integrations', access(true), (req, res) => res.status(201).json(transaction(() => {
     const building = buildingFor(req.params.id)

@@ -7,6 +7,7 @@ import { createApp } from '../server/index.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL, rajukPlotUrl } from '../src/layers.js'
 import { modelViewports } from '../src/modelScene.js'
+import { archiveMonthDays, archiveMonthRange, projectArchiveRange, shiftArchiveMonth } from '../src/sentinelArchive.js'
 import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
 test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and RAJUK boundaries', () => {
@@ -97,6 +98,23 @@ test('3D comparison divides one canvas without leaving uncovered pixels', () => 
   assert.deepEqual(modelViewports(1001, 541, false), [[0, 0, 1001, 541]])
   assert.deepEqual(modelViewports(1001, 541, true), [[0, 0, 500, 541], [500, 0, 501, 541]])
   assert.deepEqual(modelViewports(391, 621, true), [[0, 310, 391, 311], [0, 0, 391, 310]])
+})
+
+test('the satellite calendar clips searches to monitoring and completion dates', () => {
+  const date = '2026-12-24'
+  const active = projectArchiveRange({ construction: 'Under construction', monitoringStartedOn: '2026-10-10' }, [], date)
+  assert.equal(active.end, date)
+  assert.deepEqual(archiveMonthRange('2026-10', active.start, active.end), { from: '2026-10-10', to: '2026-10-31' })
+  const completed = projectArchiveRange({ construction: 'Completed', completedOn: '2026-11-12' }, [], date)
+  assert.deepEqual(archiveMonthRange('2026-11', completed.start, completed.end), { from: '2026-11-01', to: '2026-11-12' })
+  assert.equal(archiveMonthRange('2026-12', completed.start, completed.end), null)
+  const progressDate = projectArchiveRange({ construction: 'Completed' }, [
+    { date: '2026-11-18', percent: 100 }, { date: '2026-11-15', percent: 100 }, { date: '2026-11-01', percent: 95 }
+  ], date)
+  assert.equal(progressDate.end, '2026-11-15')
+  assert.equal(projectArchiveRange({ construction: 'Completed' }, [], date).end, null)
+  assert.equal(shiftArchiveMonth('2026-12', 1), '2027-01')
+  assert.equal(archiveMonthDays('2024-02').count, 29)
 })
 
 test('service workspace starts without demo records or a public map and reopens with its administrator', async t => {

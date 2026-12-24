@@ -52,6 +52,8 @@ Sign in as an inspector or administrator. In **Remote Sensing**, add dated basel
 
 In **Drone Analysis**, choose **Add video comparison** for two dated MP4 or WebM clips up to 120 MB each. Use the shared playback and timeline to compare the flights. Saved comparisons appear in **Review History**.
 
+In **Remote Sensing**, choose **Satellite calendar** to browse available Copernicus Sentinel-2 captures over the project. Pick a baseline and a later capture to compare or save them as an imagery review. Set the monitoring start and actual completion dates in **Building Registry**. Marking a project complete closes the calendar at its recorded completion date. The archive provides 10 m imagery through Element 84 Earth Search for site-level screening.
+
 ## Modules
 
 | Workspace | Analysis and reporting | Building records | Simulation and administration |
