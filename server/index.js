@@ -9,6 +9,8 @@ import { analyze } from './spatial.js'
 import { categories, checklist } from './demo.js'
 import { imageryMeasurements, simulateAnalysis, simulateIntegration, serviceNames, providers } from './services.js'
 import { assert, buildingValues, choice, string, recordValues, imageryValues, heightMeasurementValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
+import { completionStage } from '../shared/constructionMonitoring.js'
+import { exceptionStatuses, inspectionSnapshot, monitoringExceptions } from './monitoring.js'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const publicUser = 'id, name, email, role, active'
@@ -288,8 +290,9 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
       const inspectionId = input.completionInspectionId || previous.completionInspectionId
       if (previous.construction !== 'Completed' || inspectionId) {
         const visit = typeof inspectionId === 'string' && get('inspections', inspectionId)
-        assert(visit?.buildingId === previous.id && visit.status === 'Passed' && visit.approval?.status === 'Approved',
-          'Select an administrator-approved passed inspection for this building to confirm completion.', 409)
+        assert(visit?.buildingId === previous.id && visit.status === 'Passed' && visit.approval?.status === 'Approved' &&
+          (visit.stage === completionStage || visit.id === previous.completionInspectionId),
+          'Select a passed Final completion inspection approved by an administrator.', 409)
         input.completionInspectionId = visit.id
         input.completedOn = input.completedOn || previous.completedOn || visit.date
         assert(input.completedOn <= visit.date, 'Completion cannot be dated after the inspection that confirms it.')
@@ -323,6 +326,40 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     res.set('Cache-Control', 'private, no-store').json(list('inspections').filter(visit => visit.approval?.submissionId))
   })
 
+  function exceptionQueue() {
+    const timezone = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'workspace'").get()?.value || '{}').timezone || 'Asia/Dhaka'
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    const current = monitoringExceptions({ buildings: list('buildings'), inspections: list('inspections'), analyses: list('analyses'), today })
+    const queue = new Map(list('exceptions').map(item => [item.id, { ...item, active: false }]))
+    for (const item of current) queue.set(item.id, { status: 'Open', ...queue.get(item.id), ...item, active: true })
+    return [...queue.values()]
+  }
+
+  api.get('/exceptions', access(), (req, res) => {
+    const items = exceptionQueue().filter(item => req.user.role === 'Administrator' || item.assigneeId === req.user.id)
+    res.set('Cache-Control', 'private, no-store').json(items)
+  })
+
+  api.put('/exceptions/:id', access(), (req, res) => res.json(transaction(() => {
+    const item = exceptionQueue().find(item => item.id === req.params.id)
+    assert(item, 'Exception not found.', 404)
+    const admin = req.user.role === 'Administrator'
+    assert(admin || item.assigneeId === req.user.id, 'Only the assignee or an administrator can update this exception.', 403)
+    assert(req.body && typeof req.body === 'object' && !Array.isArray(req.body), 'Enter the follow-up details.')
+    const revision = item.revision ?? 0
+    assert((req.body.revision ?? 0) === revision, 'This exception changed. Reopen it to see the latest update.', 409)
+    const assignee = admin ? string(req.body.assigneeId ?? '', 'Assignee', true, 100) : item.assigneeId
+    const account = assignee && db.prepare("SELECT id, name FROM users WHERE id = ? AND active = 1 AND role IN ('Administrator', 'Inspector')").get(assignee)
+    assert(!assignee || account, 'Select an active administrator or inspector.')
+    const status = choice(req.body.status, exceptionStatuses, 'exception status')
+    const note = string(req.body.note ?? '', 'Action note', status !== 'Resolved', 2000)
+    const { active, ...record } = item
+    const values = { ...record, revision: revision + 1, assigneeId: assignee || null, assigneeName: account?.name || null, status, note }
+    const saved = get('exceptions', item.id) ? update('exceptions', item.id, values) : insert('exceptions', values)
+    audit(item.buildingId, 'Exception updated', req.user, [item.kind, status, account?.name, note].filter(Boolean).join(' · '))
+    return { ...saved, active }
+  })))
+
   api.post('/records/inspections/:id/submit', access(), (req, res) => res.json(transaction(() => {
     const visit = get('inspections', req.params.id)
     assert(visit, 'Inspection not found.', 404)
@@ -331,9 +368,13 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     assert(['Draft', 'Changes requested'].includes(visit.approval?.status || 'Draft'),
       'This inspection is already submitted or approved.', 409)
     assert(visit.status !== 'Pending', 'Record the visit outcome and checklist before submitting.')
+    const submissionId = randomUUID()
+    const date = new Date().toISOString()
+    const snapshot = inspectionSnapshot(visit, buildingFor(visit.buildingId), list('plans', visit.buildingId), list('evidence', visit.buildingId), submissionId, date)
     const approval = {
-      status: 'Submitted', submissionId: randomUUID(), submittedById: req.user.id,
-      events: [...(visit.approval?.events || []), { status: 'Submitted', actor: req.user.name, date: new Date().toISOString() }]
+      status: 'Submitted', submissionId, submittedById: req.user.id,
+      submissions: [...(visit.approval?.submissions || []), snapshot],
+      events: [...(visit.approval?.events || []), { status: 'Submitted', submissionId, actor: req.user.name, date }]
     }
     const saved = update('inspections', visit.id, { ...visit, inspectorId: req.user.id, approval })
     audit(visit.buildingId, 'Inspection submitted for approval', req.user, visit.stage + ' · ' + visit.id)
@@ -350,7 +391,7 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     const note = string(req.body.note ?? '', 'Review note', status === 'Approved', 2000)
     const approval = {
       ...visit.approval, status,
-      events: [...visit.approval.events, { status, actor: req.user.name, date: new Date().toISOString(), note }]
+      events: [...visit.approval.events, { status, submissionId: visit.approval.submissionId, actor: req.user.name, date: new Date().toISOString(), note }]
     }
     const saved = update('inspections', visit.id, { ...visit, approval })
     audit(visit.buildingId, status === 'Approved' ? 'Inspection approved' : 'Inspection returned for changes', req.user, visit.stage + ' · ' + visit.id)

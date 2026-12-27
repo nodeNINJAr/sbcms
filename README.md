@@ -52,7 +52,17 @@ Sign in as an inspector or administrator. In **Remote Sensing**, add dated basel
 
 In **Drone Analysis**, choose **Add video comparison** for two dated MP4 or WebM clips up to 120 MB each. Use the shared playback and timeline to compare the flights. Saved comparisons appear in **Review History**.
 
-In **Remote Sensing**, choose **Satellite calendar** to browse available Copernicus Sentinel-2 captures over the project. Pick a baseline and a later capture to compare or save them as an imagery review. Set the monitoring start and actual completion dates in **Building Registry**. Marking a project complete closes the calendar at its recorded completion date. The archive provides 10 m imagery through Element 84 Earth Search for site-level screening.
+In **Drone Analysis**, choose **Record height measurement** and enter drone or field survey elevations for the ground and the roof or top slab using the same vertical datum. The workspace calculates the height above ground and compares it with the previous dated reading at the same reference point and datum. When both readings include uncertainty, the measured difference must exceed their combined uncertainty to flag a height change. Link saved readings to inspections as survey evidence.
+
+In **Remote Sensing**, choose **Satellite calendar** to browse available Copernicus Sentinel-2 captures over the project. Pick a baseline and a later capture, then save a visual assessment of **Possible construction activity**, **No visible change**, or **Inconclusive**. The archive provides 10 m imagery through Element 84 Earth Search for site-level screening.
+
+To end satellite monitoring, submit a passed **Final completion** inspection for RAJUK administrator approval. In **Building Registry**, set the construction status to **Completed** and select the approved inspection. The calendar ends on the recorded completion date, which defaults to the inspection date.
+
+## Follow up on project records
+
+Open **Project Timeline** from a building dossier to browse dated permits, plans, progress, inspections, and survey evidence. Each event links to its source workspace. The **Exception Queue** flags overdue visits, submissions awaiting approval, and the latest survey reading above the current approved height at each measurement point and datum. Administrators can assign follow-up. Assignees can update its status and record a resolution note.
+
+An inspection submission saves a version of the outcome, checklist, observations, evidence links, and approved plan details. Review the approved plan beside the findings. After a correction request, compare the resubmission with an earlier version. Version comparison is available for submissions recorded after this feature was enabled.
 
 ## Modules
 

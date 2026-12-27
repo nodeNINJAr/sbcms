@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { BuildingLink, Card, Empty, Loading, Select, dateLabel, format, today, useMutation } from './core'
 import { archiveMonthDays, archiveMonthRange, findArchiveScenes, projectArchiveRange, renderArchiveScene, sentinelSource, shiftArchiveMonth } from './sentinelArchive'
+import { activityFindings } from '../shared/constructionMonitoring'
 
 const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const cloudLabel = scene => scene.cloud == null ? 'Scene cloud cover unavailable' : format(scene.cloud) + '% scene cloud cover'
@@ -21,6 +22,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const [results, setResults] = useState(null)
   const [previewResult, setPreviewResult] = useState(null)
   const [baseline, setBaseline] = useState(null)
+  const [assessment, setAssessment] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
 
@@ -55,6 +57,8 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const preview = previewResult?.sceneId === scene?.id ? previewResult?.preview : null
   const imageError = previewResult?.sceneId === scene?.id ? previewResult?.error : null
   const pair = baseline && preview && baseline.scene.date < preview.scene.date ? [baseline, preview] : null
+  const pairKey = pair?.map(item => item.scene.id).join(':')
+  const finding = assessment && assessment.key === pairKey ? assessment.finding : 'Inconclusive'
 
   useEffect(() => {
     if (!scene) return
@@ -83,6 +87,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
       fields.append('current', after.blob, after.scene.id + '.png')
       fields.append('baselineDate', before.scene.date)
       fields.append('captureDate', after.scene.date)
+      fields.append('activityFinding', finding)
       fields.append('source', 'Copernicus Sentinel-2 L2A via Element 84 Earth Search')
       fields.append('notes', 'Contains modified Copernicus Sentinel data (' + [...new Set(pair.map(item => item.scene.date.slice(0, 4)))].join(', ') + '). Baseline: ' + before.scene.id + ' (' + cloudLabel(before.scene) + '). Current: ' + after.scene.id + ' (' + cloudLabel(after.scene) + '). True-color site crops use a shared 10 m grid.')
       const result = await save('/buildings/' + id + '/analyses/satellite/imagery', 'POST', fields, 'Satellite comparison saved')
@@ -103,7 +108,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const grid = archiveMonthDays(shownMonth)
 
   return <Card title="Satellite Calendar" detail={period.completed
-    ? 'Monitoring ended ' + dateLabel(period.completion)
+    ? 'Monitoring ended ' + dateLabel(period.completion) + (building.completionInspectionId ? ' · Verified by an approved inspection' : '')
     : (building.monitoringStartedOn ? 'Monitoring from ' + dateLabel(period.start) + ' · ' : '') + 'Monitoring active'}
     action={<a className="button small" href={sentinelSource} target="_blank" rel="noreferrer"><ExternalLink size={14}/> Sentinel-2 source</a>}>
     <div className="satellite-calendar-layout">
@@ -144,10 +149,15 @@ export default function SatelliteCalendar({ building, progress, renderComparison
               <img src={preview.url} alt={'Sentinel‑2 satellite image centred on ' + building.name + ', captured ' + dateLabel(scene.date)}/>
               <span aria-hidden="true" className="satellite-centre"/>
             </figure>}
+          {pair && <label className="field">
+            <span>Visual activity assessment</span>
+            <Select value={finding} onChange={event => setAssessment({ key: pairKey, finding: event.target.value })} options={activityFindings}/>
+            <small>Use Inconclusive when cloud cover or image resolution obscures the site.</small>
+          </label>}
           <div className="satellite-actions">
             <a className="button small" href={scene.catalogUrl} target="_blank" rel="noreferrer"><ExternalLink size={14}/> Catalog record</a>
-            <button type="button" className="button small" disabled={!preview || saving} onClick={() => { setBaseline(preview); setSaveError('') }}>Set as baseline</button>
-            {baseline && <button type="button" className="button small" disabled={saving} onClick={() => setBaseline(null)}>Clear baseline</button>}
+            <button type="button" className="button small" disabled={!preview || saving} onClick={() => { setBaseline(preview); setAssessment(null); setSaveError('') }}>Set as baseline</button>
+            {baseline && <button type="button" className="button small" disabled={saving} onClick={() => { setBaseline(null); setAssessment(null) }}>Clear baseline</button>}
             {pair && <button type="button" className="button primary small" disabled={saving} onClick={saveComparison}>{saving ? 'Saving…' : 'Save satellite comparison'}</button>}
           </div>
           {baseline && <p className="satellite-note">Baseline: {dateLabel(baseline.scene.date)}{!pair && ' · Select a later capture to compare.'}</p>}

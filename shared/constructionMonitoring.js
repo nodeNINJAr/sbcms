@@ -1,4 +1,5 @@
 export const activityFindings = ['Possible construction activity', 'No visible change', 'Inconclusive']
+export const completionStage = 'Final completion'
 
 export function heightAboveGround(top, ground) {
   return Math.round((top - ground) * 1000) / 1000

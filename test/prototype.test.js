@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createApp } from '../server/index.js'
+import { monitoringExceptions } from '../server/monitoring.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL, rajukPlotUrl } from '../src/layers.js'
 import { modelViewports } from '../src/modelScene.js'
+import { compareSiteHeights, completionStage, heightAboveGround } from '../shared/constructionMonitoring.js'
 import { archiveMonthDays, archiveMonthRange, projectArchiveRange, shiftArchiveMonth } from '../src/sentinelArchive.js'
 import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
@@ -117,6 +119,35 @@ test('the satellite calendar clips searches to monitoring and completion dates',
   assert.equal(archiveMonthDays('2024-02').count, 29)
 })
 
+test('height comparisons account for the uncertainty in both observations', () => {
+  const previous = { reportedHeight: heightAboveGround(27.75, 10), uncertainty: 0.15 }
+  assert.deepEqual(compareSiteHeights(previous, { reportedHeight: 21.2, uncertainty: 0.15 }),
+    { change: 3.45, tolerance: 0.3, finding: 'Height increase detected' })
+  assert.equal(compareSiteHeights(previous, { reportedHeight: 18.05, uncertainty: 0.15 }).finding, 'No measurable height change')
+  assert.equal(compareSiteHeights(previous, { reportedHeight: 17.2, uncertainty: 0.15 }).finding, 'Height decrease detected')
+  assert.equal(compareSiteHeights(previous, { reportedHeight: 21.2, uncertainty: null }).finding, 'Measurement uncertainty unavailable')
+})
+
+test('monitoring exceptions use overdue visits and the newest observation at each measurement point', () => {
+  const site = 'BW-001'
+  const reading = { buildingId: site, mediaType: 'height', simulated: false, datum: 'Site benchmark' }
+  const issues = monitoringExceptions({
+    today: '2026-12-27',
+    buildings: [{ id: site, approvedHeight: 20 }],
+    inspections: [
+      { id: 'past', buildingId: site, status: 'Pending', date: '2026-12-26' },
+      { id: 'due', buildingId: site, status: 'Pending', date: '2026-12-27' }
+    ],
+    analyses: [
+      { ...reading, id: 'prior', referencePoint: 'East slab', captureDate: '2026-12-20', reportedHeight: 21 },
+      { ...reading, id: 'recent', referencePoint: 'EAST SLAB', captureDate: '2026-12-22', reportedHeight: 19 },
+      { ...reading, id: 'west', referencePoint: 'West slab', captureDate: '2026-12-22', reportedHeight: 22 }
+    ]
+  })
+  assert.deepEqual(issues.map(item => item.id), ['overdue-past', 'height-west'])
+  assert.equal(issues[1].approved, 20)
+})
+
 test('service workspace starts without demo records or a public map and reopens with its administrator', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'sbcms-service-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -215,16 +246,35 @@ test('the assigned inspector submits and the administrator returns or approves a
   assert.deepEqual(edited.surveyIds, [survey.id])
   const { data: first } = await submit(inspector)
   assert.equal(first.approval.status, 'Submitted')
+  assert.deepEqual(first.approval.submissions[0].surveyIds, [survey.id])
+  assert.equal(first.approval.submissions[0].observations, '')
   const review = (session, decision, submissionId, status = 200, note) => request(path + '/review', {
     ...session, method: 'POST', status, body: { decision, submissionId, note }
   })
   const { data: queue } = await request('/inspection-approvals', admin)
   assert.ok(queue.some(item => item.id === visit.id && item.approval.status === 'Submitted'))
+  const { data: exceptions } = await request('/exceptions', admin)
+  const awaiting = exceptions.find(item => item.sourceId === visit.id && item.kind === 'Awaiting approval')
+  assert.ok(awaiting?.active)
+  const exceptionPath = '/exceptions/' + awaiting.id
+  await request(exceptionPath, { ...other, method: 'PUT', status: 403, body: { status: 'Resolved' } })
+  const { data: assigned } = await request(exceptionPath, {
+    ...admin, method: 'PUT', body: { status: 'In progress', assigneeId: inspector.data.id }
+  })
+  assert.equal(assigned.assigneeId, inspector.data.id)
+  assert.ok((await request('/exceptions', inspector)).data.some(item => item.id === awaiting.id))
+  assert.ok(!(await request('/exceptions', other)).data.some(item => item.id === awaiting.id))
+  await request(exceptionPath, { ...inspector, method: 'PUT', status: 409, body: { status: 'Resolved', note: 'Checked.' } })
   await request(path, { ...inspector, method: 'PUT', status: 409, body: edited })
   await review(inspector, 'Approved', first.approval.submissionId, 403)
   await review(admin, 'Changes requested', first.approval.submissionId, 400)
   const { data: returned } = await review(admin, 'Changes requested', first.approval.submissionId, 200, 'Add the slab edge measurement.')
   assert.equal(returned.approval.status, 'Changes requested')
+  assert.equal((await request('/exceptions', admin)).data.find(item => item.id === awaiting.id).active, false)
+  await request(exceptionPath, { ...inspector, method: 'PUT', status: 400, body: { status: 'Resolved', revision: assigned.revision } })
+  await request(exceptionPath, {
+    ...inspector, method: 'PUT', body: { status: 'Resolved', note: 'Review returned for correction.', revision: assigned.revision }
+  })
   const { data: ownDossier } = await request(scope, inspector)
   assert.equal(ownDossier.inspections.find(item => item.id === visit.id).approval.events.at(-1).note, 'Add the slab edge measurement.')
   await request('/records/inspections?buildingId=BW-001', { status: 401 })
@@ -232,6 +282,8 @@ test('the assigned inspector submits and the administrator returns or approves a
   assert.deepEqual(records.find(item => item.id === visit.id).approval, { status: 'Changes requested' })
   await request(path, { ...inspector, method: 'PUT', body: { ...visitFields, status: 'Failed', observations: 'Slab edge measurement added.' } })
   const { data: second } = await submit(inspector)
+  assert.deepEqual(second.approval.submissions.map(item => item.observations), ['', 'Slab edge measurement added.'])
+  assert.ok((await request('/exceptions', admin)).data.some(item => item.id === 'review-' + second.approval.submissionId && item.active))
   await review(admin, 'Approved', first.approval.submissionId, 409)
   const { data: approved } = await review(admin, 'Approved', second.approval.submissionId)
   assert.equal(approved.status, 'Failed')
@@ -287,11 +339,12 @@ test('analysis reviews store site imagery and video, validate uploads, and requi
   assert.equal((await upload('drone', form({ west: '90.42' }))).status, 400)
   assert.equal((await upload('drone', form({}, false, new Blob(['not an image'], { type: 'image/png' })))).status, 400)
   assert.equal(uploadedCount(), 0)
-  const satellite = await upload('satellite', form({ baselineDate: '2026-11-10' }, true))
+  const satellite = await upload('satellite', form({ baselineDate: '2026-11-10', activityFinding: 'No visible change' }, true))
   assert.equal(satellite.status, 201)
   const comparison = await satellite.json()
   assert.ok(comparison.currentImageId && comparison.baselineImageId && comparison.footprint.outsideArea > 0)
   assert.equal(comparison.simulated, false)
+  assert.equal(comparison.activityFinding, 'No visible change')
   const drone = await upload('drone', form({ reportedHeight: '21.4', west: '90.42', south: '23.78', east: '90.43', north: '23.79' }))
   assert.equal(drone.status, 201)
   const flight = await drone.json()
@@ -383,6 +436,14 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   assert.equal((await request(scope)).building.permitNumber,revised.number)
   const config = await request('/config')
   const options = { stage:'Foundation & plinth', inspector:created.inspector, date:'2026-06-24', status:'Passed', observations:'Site visit complete.', checklist:Object.fromEntries(config.checklist.map(item => [item,'Pass'])) }
+  const survey = { method: 'Field survey', captureDate: options.date, referencePoint: 'East slab', datum: 'Site benchmark', source: 'Survey H-1', groundElevation: 10, topElevation: 27.75, uncertainty: 0.15 }
+  const heightRoute = scope + '/analyses/drone/height'
+  await request(heightRoute, 'POST', { ...survey, topElevation: 9 }, 400)
+  await request(heightRoute, 'POST', { ...survey, groundElevation: [] }, 400)
+  const reading = await request(heightRoute, 'POST', survey, 201)
+  assert.equal(reading.mediaType, 'height')
+  assert.equal(reading.reportedHeight, 17.75)
+  assert.equal((await request(scope)).building.actualHeight, created.actualHeight)
   const form = new FormData()
   form.append('record', JSON.stringify(options))
   form.append('files',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=','base64')],{type:'image/png'}),'test.png')
@@ -400,7 +461,7 @@ test('buildings, roles, inspections, attachments and case transitions persist th
     ...options, status:'Failed', checklist:{...options.checklist,[config.checklist[0]]:'Concern'}
   },201)
   const followUp = await request(scope + '/records/inspections','POST',{
-    ...options, status:'Pending', date:'2026-07-03'
+    ...options, stage: completionStage, status:'Pending', date:'2026-07-03'
   },201)
   const confirmed = {
     ...opened,status:'Confirmed violation',inspection:'Field verified',verificationId:failedVisit.id,
@@ -421,15 +482,26 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const resolved = {...confirmed,status:'Resolved',reinspection:'Completed',action:'Site corrected'}
   await request('/records/cases/' + opened.id,'PUT',resolved,400)
   const completion = new FormData()
-  completion.append('record', JSON.stringify({...options,date:followUp.date}))
+  completion.append('record', JSON.stringify({...options,stage:completionStage,date:followUp.date,surveyIds:[reading.id]}))
   completion.append('files',form.get('files'))
   await request('/records/inspections/' + followUp.id,'PUT',completion)
   assert.ok((await request(scope)).evidence.some(file => file.parentId === followUp.id))
   await request('/records/cases/' + opened.id,'PUT',resolved,409)
-  await approveAsAdmin(followUp)
+  const beforeCompletion = (await request(scope)).building
+  const completionWith = id => ({ ...beforeCompletion, construction:'Completed', completionInspectionId:id })
+  await request(scope,'PUT',completionWith(failedVisit.id),409)
+  await request(scope,'PUT',completionWith(followUp.id),409)
+  await approveAsAdmin(inspection)
+  await request(scope,'PUT',completionWith(inspection.id),409)
+  assert.deepEqual((await approveAsAdmin(followUp)).surveyIds,[reading.id])
   await request('/records/cases/' + opened.id,'PUT',resolved)
   await request('/records/inspections/' + followUp.id,'PUT',{...options,status:'Failed',date:followUp.date},409)
   assert.equal((await request(scope)).building.compliance,'Pending review')
+  const ready = { ...(await request(scope)).building, construction:'Completed', completionInspectionId:followUp.id }
+  await request(scope,'PUT',{...ready,completedOn:'2026-07-04'},400)
+  const completed = await request(scope,'PUT',ready)
+  assert.equal(completed.completionInspectionId,followUp.id)
+  assert.equal(completed.completedOn,followUp.date)
   assert.equal((await request(scope + '/analyses/ai','POST',{},201)).simulated,true)
   assert.equal((await request(scope + '/integrations','POST',{provider:'RAJUK permit portal'},201)).simulated,true)
   const gisIntegration = await request(scope + '/integrations','POST',{provider:'Government GIS registry'},201)

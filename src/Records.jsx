@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
 import { ArrowUpRight, Box, Building2, CalendarDays, Check, CircleAlert, ClipboardCheck, Clock3, Download, FileText, Flag, Layers3, Pencil, Plus, Search, ShieldCheck, Wrench } from 'lucide-react'
-import { Badge, BuildingLink, Card, Editor, Empty, Field, FileInput, NotesField, PageHeading, Loading, Select, SelectField, Table, TextField, dateLabel, stages, today, useApp, useLoad, useMutation } from './core'
+import { Badge, BuildingLink, Card, Editor, Empty, Field, FileInput, NotesField, PageHeading, Loading, Select, SelectField, Table, TextField, dateLabel, format, stages, today, useApp, useLoad, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import { StatusFilters } from './VisualActions'
+import { completionStage } from '../shared/constructionMonitoring'
 
 export function EvidenceFiles({ files, compact = false }) {
   if (!files.length) return <Empty>No evidence files uploaded.</Empty>
@@ -31,6 +32,7 @@ const editableInspection = visit => ['Draft', 'Changes requested'].includes(appr
 export const approvedInspection = visit => visit?.approval?.status === 'Approved'
 
 function surveyName(survey) {
+  if (survey.mediaType === 'height') return survey.method + ' height measurement'
   if (survey.mediaType === 'video') return 'Drone video comparison'
   return survey.type === 'drone' ? 'Drone survey' : 'Remote sensing review'
 }
@@ -51,7 +53,12 @@ export function InspectionSurveyEvidence({ visit, analyses, evidence, report = f
           <a className="building-link" href={'#' + module + '/' + survey.buildingId + '?review=' + encodeURIComponent(survey.id)}>Open survey review <ArrowUpRight size={13}/></a>
         </div>
         <small>{survey.baselineDate ? 'Baseline ' + dateLabel(survey.baselineDate) + ' · ' : ''}Capture {dateLabel(survey.captureDate)}</small>
-        {survey.reportedHeight != null && <p>Height from survey report: {survey.reportedHeight} m</p>}
+        {survey.mediaType === 'height' ? <>
+          <p>Calculated height: {survey.reportedHeight} m{survey.uncertainty != null ? ' (±' + survey.uncertainty + ' m)' : ''}</p>
+          <p>Roof or top slab: {survey.topElevation} m · Ground: {survey.groundElevation} m</p>
+          <p>{survey.referencePoint} · {survey.datum}</p>
+        </> : survey.reportedHeight != null && <p>Height from survey report: {survey.reportedHeight} m</p>}
+        {survey.activityFinding && <Badge>{survey.activityFinding}</Badge>}
         {survey.footprint && <p>Recorded area outside approval: {survey.footprint.outsideArea.toFixed(1)} m²</p>}
         {survey.notes && <p className="survey-review-notes">{survey.notes}</p>}
         {photos.length > 0 && <EvidenceFiles files={photos}/>}
@@ -98,7 +105,7 @@ function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSav
     if (module === 'inspections') onInspectionSaved(saved)
   }}>
     {module === 'inspections' && <>
-      <SelectField name="stage" label="Construction stage" record={values} options={[...new Set([...(values.stage ? [values.stage] : []), ...stages(building.approvedFloors)])]}/>
+      <SelectField name="stage" label="Construction stage" record={values} options={[...new Set([...(values.stage ? [values.stage] : []), ...stages(building.approvedFloors), completionStage])]}/>
       <SelectField name="status" label="Inspection outcome" options={config.inspectionStatuses} value={outcome} onChange={event => setOutcome(event.target.value)} defaultValue={undefined}/>
       {user?.role === 'Administrator'
         ? <SelectField name="inspectorId" label="Assigned inspector" record={{ inspectorId: assignedId }} required options={[
@@ -184,6 +191,62 @@ function VisitApproval({ visit }) {
         : <p className="wide notice">Your visit report and attachments will be available to the RAJUK administrator for review. You can edit the submitted visit if the administrator returns it.</p>}
     </Editor>}
   </div>
+}
+
+function InspectionReview({ visit, dossier, files }) {
+  const { building, plans, analyses, evidence } = dossier
+  const submissions = visit.approval?.submissions || []
+  const submitted = submissions.find(item => item.submissionId === visit.approval.submissionId)
+  const reviewingEdits = visit.approval?.status === 'Changes requested'
+  const current = reviewingEdits ? visit : submitted || visit
+  const earlier = submissions.filter(item => item !== submitted || reviewingEdits).reverse()
+  const [comparisonId, setComparisonId] = useState('')
+  const previous = earlier.find(item => item.submissionId === comparisonId) || earlier[0]
+  const plan = submitted ? submitted.plan : [...plans].filter(item => item.date <= visit.date).sort((a, b) => b.date.localeCompare(a.date))[0]
+  const planFiles = plan?.fileIds ? evidence.filter(file => plan.fileIds.includes(file.id)) : evidence.filter(file => file.parentType === 'plans' && file.parentId === plan?.id)
+  const evidenceFor = ids => evidence.filter(file => ids.includes(file.id))
+  const fields = [
+    ['Stage', previous?.stage, current.stage],
+    ['Visit date', dateLabel(previous?.visitDate), dateLabel(current.visitDate || visit.date)],
+    ['Outcome', previous?.status, current.status],
+    ['Observations', previous?.observations, current.observations],
+    ...Object.keys({ ...previous?.checklist, ...current.checklist }).map(key => [key, previous?.checklist?.[key], current.checklist?.[key]])
+  ]
+  const previousNote = (visit.approval?.events || []).find(event => event.status === 'Changes requested' && event.submissionId === previous?.submissionId)?.note
+  return <>
+    <div className="review-comparison">
+      <section className="review-panel" aria-label="Approved plan">
+        <h4>Approved plan</h4>
+        <p>{submitted ? 'Approval details at submission' : 'Approval details from the building record'}</p>
+        <dl className="details">
+          <div><dt>Approved height</dt><dd>{format(submitted?.approvedHeight ?? building.approvedHeight, 3)} m</dd></div>
+          <div><dt>Approved floors</dt><dd>{submitted?.approvedFloors ?? building.approvedFloors}</dd></div>
+          <div><dt>Drawing revision</dt><dd>{plan ? plan.title + ' · ' + plan.revision + ' · ' + dateLabel(plan.date) : 'No plan revision recorded by the visit date'}</dd></div>
+        </dl>
+        {planFiles.length > 0 && <EvidenceFiles files={planFiles} compact/>}
+        <a className="building-link" href={'#deviation/' + building.id}>View site footprints <ArrowUpRight size={13}/></a>
+      </section>
+      <section className="review-panel" aria-label="Inspector findings">
+        <h4>Inspector findings</h4>
+        <p className="survey-review-notes">{current.observations || 'No observations recorded.'}</p>
+        <div className="visit-checklist">{Object.entries(current.checklist).map(([key,value]) => <div key={key}><span>{key}</span><Badge>{value}</Badge></div>)}</div>
+        <EvidenceFiles files={current.fileIds ? evidenceFor(current.fileIds) : files} compact/>
+        <InspectionSurveyEvidence visit={current} analyses={analyses} evidence={evidence}/>
+      </section>
+    </div>
+    {previous && <Card className="section-gap" title={reviewingEdits ? 'Compare draft with returned submission' : 'Compare with earlier submission'}
+      action={<Select aria-label="Earlier submission" value={previous.submissionId} onChange={event => setComparisonId(event.target.value)}
+        options={earlier.map(item => [item.submissionId, dateLabel(item.date) + ' · Version ' + (submissions.indexOf(item) + 1)])}/>}>
+      {previousNote && <div className="pad"><strong>Requested correction</strong><p className="survey-review-notes">{previousNote}</p></div>}
+      <Table rows={fields.filter(([, before, after]) => (before || '') !== (after || ''))} empty="No changes to the visit details or checklist." columns={[
+        ['Field', ([label]) => label], ['Earlier', ([, before]) => before || '—'], [reviewingEdits ? 'Draft' : 'Current', ([,, after]) => after || '—']
+      ]}/>
+      <div className="pad review-comparison">
+        <section><h4>Earlier evidence</h4><EvidenceFiles files={evidenceFor(previous.fileIds)} compact/><InspectionSurveyEvidence visit={previous} analyses={analyses} evidence={evidence}/></section>
+        <section><h4>{reviewingEdits ? 'Draft evidence' : 'Current evidence'}</h4><EvidenceFiles files={current.fileIds ? evidenceFor(current.fileIds) : files} compact/><InspectionSurveyEvidence visit={current} analyses={analyses} evidence={evidence}/></section>
+      </div>
+    </Card>}
+  </>
 }
 
 export const caseReference = record => 'DV-' + record.id.slice(0, 8).toUpperCase()
@@ -289,10 +352,7 @@ export default function Records({ module, dossier, recordId }) {
       <div className="visit-panel" ref={visitPanel}><Card title="Inspection Records" detail={stageFilter || 'All construction stages'} action={stageFilter && <div className="filters"><button className="button small" onClick={() => selectFloor(stageFilter)}>All levels</button><button className="button primary small" onClick={() => edit(null, stageFilter)}>Inspect this stage</button></div>}>
         {selectedVisit && <div className="record-detail visit-highlight" key={version}>
           <div className="record-detail-title"><div><h3>{selectedVisit.stage} · {dateLabel(selectedVisit.date)}</h3><Badge>{selectedVisit.status}</Badge></div>{canEditVisit(selectedVisit) && <button className="button small primary" onClick={() => edit(selectedVisit)}>{selectedVisit.status === 'Pending' ? 'Record visit result' : 'Edit visit'}</button>}</div>
-          <p>{selectedVisit.observations || 'No observations recorded.'}</p>
-          <div className="visit-checklist">{Object.entries(selectedVisit.checklist).map(([key,value]) => <div key={key}><span>{key}</span><Badge>{value}</Badge></div>)}</div>
-          <EvidenceFiles files={files(selectedVisit)} compact/>
-          <InspectionSurveyEvidence visit={selectedVisit} analyses={dossier.analyses} evidence={evidence}/>
+          <InspectionReview key={selectedVisit.id} visit={selectedVisit} dossier={dossier} files={files(selectedVisit)}/>
           <VisitApproval key={selectedVisit.id} visit={selectedVisit}/>
         </div>}
         <Table rows={recent.filter(r => !stageFilter || stageFilter === r.stage)} empty={stageFilter ? 'No visits recorded for this level.' : 'No visits recorded.'} columns={[[ 'Stage', r => <button className="text-button" onClick={() => selectVisit(r.id)}>{r.stage}</button> ],[ 'Date', r => dateLabel(r.date) ],[ 'Inspector', r => r.inspector ],[ 'Outcome', r => <Badge>{r.status}</Badge> ],[ 'Approval', r => <InspectionApprovalBadge visit={r}/> ],[ 'Files', r => files(r).length ],[ 'Edit', r => canEditVisit(r) ? rowAction(r) : null ]]}/>
@@ -389,14 +449,15 @@ export function InspectionQueue({ query }) {
 }
 
 export function InspectionApprovals() {
-  const { buildings, user, version, requireWrite } = useApp()
+  const { buildings, user, version, requireWrite, reload } = useApp()
   const admin = user?.role === 'Administrator'
   const { data, error } = useLoad(admin ? '/inspection-approvals' : null, version)
   const [status, setStatus] = useState('Submitted')
   const records = (data || []).filter(visit => approvalStatus(visit) === status)
     .sort((a, b) => a.approval.events.at(-1).date.localeCompare(b.approval.events.at(-1).date))
   return <>
-    <PageHeading title="Inspection Approvals" detail="Review submitted visits, check their evidence, and approve the report or return it to the inspector."/>
+    <PageHeading title="Inspection Approvals" detail="Review submitted visits, check their evidence, and approve the report or return it to the inspector."
+      action={admin && <button type="button" className="button" onClick={reload}>Refresh approvals</button>}/>
     {!admin ? <div className="notice">Sign in as a RAJUK administrator to review submissions. {!user && <button className="button small" type="button" onClick={() => requireWrite(() => {}, true)}>Sign in</button>}</div> : <>
       {data && <StatusFilters label="Filter approval queue" current={status} onSelect={setStatus} options={[
         { value: 'Submitted', label: 'Awaiting review', icon: ClipboardCheck, tone: 'blue' },

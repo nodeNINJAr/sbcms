@@ -1,25 +1,26 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, Bell, Box, Building2, ChevronDown, ChevronRight, ClipboardCheck, FileCheck2, Files, FileText, FolderOpen, Layers3, LayoutDashboard, LogIn, Map, Menu, Plug, Radar, ScanLine, Search, Settings as SettingsIcon, ShieldCheck, Sparkles, Users as UsersIcon, X } from 'lucide-react'
+import { Activity, Bell, Box, Building2, ChevronDown, ChevronRight, CircleAlert, ClipboardCheck, FileCheck2, Files, FileText, FolderOpen, History, Layers3, LayoutDashboard, LogIn, Map, Menu, Plug, Radar, ScanLine, Search, Settings as SettingsIcon, ShieldCheck, Sparkles, Users as UsersIcon, X } from 'lucide-react'
 import { AppContext, Editor, Loading, TextField, api, roleLabel, useApp, useLoad } from './core'
 import Dashboard from './Dashboard'
 import { GIS, Registry } from './Buildings'
 import Records, { ComplianceOverview, InspectionApprovals, InspectionQueue } from './Records'
 import { AnalysisService, Deviation } from './Analysis'
 import { Integrations, Reports, Settings, Users } from './Admin'
+import { ExceptionQueue, ProjectTimeline } from './Monitoring'
 import './style.css'
 
 const Model = lazy(() => import('./Model'))
 
 const groups = [
-  ['WORKSPACE', [['dashboard','Dashboard',LayoutDashboard],['gis','GIS Monitoring',Map],['registry','Building Registry',Building2],['inspections','Inspections',ClipboardCheck]]],
+  ['WORKSPACE', [['dashboard','Dashboard',LayoutDashboard],['gis','GIS Monitoring',Map],['registry','Building Registry',Building2],['timeline','Project Timeline',History],['inspections','Inspections',ClipboardCheck],['exceptions','Exception Queue',CircleAlert]]],
   ['ANALYSIS', [['remote','Remote Sensing',Radar],['deviation','Deviation Analysis',ScanLine],['compliance','Compliance',ShieldCheck],['reports','Reports',FileText]]],
   ['BUILDING RECORDS', [['permits','Permits',FileCheck2],['plans','Approved Plans',Files],['progress','Construction Progress',Activity],['evidence','Evidence Library',FolderOpen]]],
   ['SIMULATION & 3D', [['drone','Drone Analysis',Layers3],['ai','AI Detection',Sparkles],['model','3D Visualization',Box]]],
   ['ADMINISTRATION', [['inspection-approvals','Inspection Approvals',ShieldCheck],['integrations','Integrations',Plug],['users','User Management',UsersIcon],['settings','Settings',SettingsIcon]]]
 ]
 const paths = groups.flatMap(([, list]) => list)
-const contextual = new Set(['gis','inspections','remote','deviation','compliance','reports','permits','plans','progress','evidence','drone','ai','model','integrations'])
+const contextual = new Set(['gis','inspections','remote','deviation','compliance','reports','permits','plans','progress','evidence','drone','ai','model','integrations','timeline'])
 const routes = Object.fromEntries(paths.map(([path,label]) => [path,label]))
 const readRoute = () => {
   const [route, query] = (location.hash.slice(1) || 'dashboard').split('?')
@@ -45,10 +46,12 @@ function Body({ module, id, recordId, query }) {
   if (module === 'compliance' && !id) return <ComplianceOverview query={query}/>
   if (module === 'inspections' && !id) return <InspectionQueue query={query}/>
   if (module === 'inspection-approvals') return <InspectionApprovals/>
+  if (module === 'exceptions') return <ExceptionQueue/>
   if (module === 'users') return <Users/>
   if (module === 'settings') return <Settings/>
   if (!record.data) return <Loading error={record.error || (!selected ? 'Register a building first.' : null)}/>
   const dossier = record.data
+  if (module === 'timeline') return <ProjectTimeline dossier={dossier}/>
   if (module === 'deviation') return <Deviation dossier={dossier}/>
   if (['remote','drone','ai'].includes(module)) return <AnalysisService key={module} module={module} dossier={dossier} query={query}/>
   if (module === 'model') return <Suspense fallback={<Loading/>}><Model dossier={dossier}/></Suspense>

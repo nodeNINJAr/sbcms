@@ -1,7 +1,7 @@
 import { booleanValid, area } from '@turf/turf'
 import { sampleGeometries } from './spatial.js'
 import { categories, checklist, stages } from './demo.js'
-import { activityFindings, heightAboveGround } from '../shared/constructionMonitoring.js'
+import { activityFindings, completionStage, heightAboveGround } from '../shared/constructionMonitoring.js'
 
 export const construction = ['Planned','Under construction','Completed','On hold']
 export const compliance = ['Compliant','Needs review','Confirmed violation','Pending review']
@@ -73,13 +73,17 @@ export function imageryValues(body, type, hasBaseline) {
 export function heightMeasurementValues(body) {
   const captureDate = date(body.captureDate)
   assert(captureDate <= new Date().toISOString().slice(0, 10), 'The measurement date must be today or earlier.')
-  const groundElevation = number(body.groundElevation, 'Ground elevation', -500, 9000)
-  const topElevation = number(body.topElevation, 'Roof or top slab elevation', -500, 9000)
+  const elevation = (value, label, min, max) => {
+    assert(typeof value === 'number' || (typeof value === 'string' && value.trim()), label + ' is required.')
+    return number(value, label, min, max)
+  }
+  const groundElevation = elevation(body.groundElevation, 'Ground elevation', -500, 9000)
+  const topElevation = elevation(body.topElevation, 'Roof or top slab elevation', -500, 9000)
   assert(topElevation >= groundElevation, 'Roof or top slab elevation must be at or above the ground elevation.')
   const reportedHeight = heightAboveGround(topElevation, groundElevation)
   assert(reportedHeight <= 1500, 'The calculated building height is out of range.')
   const uncertainty = body.uncertainty == null || body.uncertainty === '' ? null
-    : number(body.uncertainty, 'Height uncertainty', 0, 1500)
+    : elevation(body.uncertainty, 'Height uncertainty', 0, 1500)
   return {
     captureDate, groundElevation, topElevation, reportedHeight, uncertainty,
     method: choice(body.method, ['Drone survey', 'Field survey'], 'measurement method'),
@@ -148,7 +152,7 @@ export function buildingValues(body, previous) {
 export function recordValues(table, body, building, previous) {
   switch (table) {
     case 'inspections': return {
-      stage: choice(body.stage, [...stages(building.approvedFloors), previous?.stage].filter(Boolean), 'inspection stage'),
+      stage: choice(body.stage, [...stages(building.approvedFloors), completionStage, previous?.stage].filter(Boolean), 'inspection stage'),
       status: choice(body.status, inspectionStatuses, 'inspection outcome'),
       inspector: string(body.inspector, 'Inspector', false, 120), date: date(body.date),
       observations: string(body.observations ?? '', 'Observations', true),

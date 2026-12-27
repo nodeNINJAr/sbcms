@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Download, Play, Plus, Radar, ScanLine, ShieldCheck, Upload } from 'lucide-react'
-import { Badge, BuildingLink, Card, Editor, Empty, Field, Loading, NotesField, Table, TextField, dateLabel, format, useApp, useMutation } from './core'
+import { Badge, BuildingLink, Card, Editor, Empty, Field, Loading, NotesField, SelectField, Table, TextField, dateLabel, format, useApp, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import BuildingMap, { MapLegend } from './Map'
 import DroneVideoComparison from './DroneVideoComparison'

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Box, Building2, ClipboardCheck, Construction, Crosshair, ExternalLink, FileCheck2, FileText, Grid2X2, Image, Layers3, List, MapPin, Pencil, Plus, Radar, ScanLine, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
-import { Badge, BuildingLink, BuildingSelect, Card, Editor, Empty, Field, Loading, PageHeading, Select, SelectField, Table, TextField, colors, format, stages, useApp, useLoad, useMutation } from './core'
+import { Badge, BuildingLink, BuildingSelect, Card, Editor, Empty, Field, Loading, PageHeading, Select, SelectField, Table, TextField, colors, dateLabel, format, stages, today, useApp, useLoad, useMutation } from './core'
 import BuildingMap, { MapLegend } from './Map'
 import { RAJUK_MASTERPLAN_URL, rajukPlotUrl } from './layers'
 import { buildDemoRsPlots, findPlotAtPoint, parseImportedMouzaGeoJSON, queryRajukBoundary, sqmToDecimal, sqmToKatha } from './rajukQuery'
 import { ActionGrid } from './VisualActions'
+import { completionStage } from '../shared/constructionMonitoring'
 
 const numericFields = [
   ['lat','Latitude',-85,85],['lng','Longitude',-180,180],['approvedFloors','Approved floors',1,100,1],['actualFloors','Actual floors',0,100,1],
@@ -16,11 +17,13 @@ const defaults = {
   construction: 'Planned', compliance: 'Pending review', approvedSetbacks: { Front: 3, Rear: 2, Left: 2, Right: 2 }, actualSetbacks: { Front: 0, Rear: 0, Left: 0, Right: 0 }
 }
 
-function BuildingEditor({ building, onClose }) {
+function BuildingEditor({ building, inspections = [], onClose }) {
   const { config } = useApp()
   const { save } = useMutation()
   const record = building || defaults
   const [construction, setConstruction] = useState(record.construction)
+  const completionVisits = inspections.filter(visit => visit.status === 'Passed' && visit.approval?.status === 'Approved' &&
+    (visit.stage === completionStage || visit.id === record.completionInspectionId))
   return <Editor title={building ? 'Edit ' + building.id : 'Register a building'} onClose={onClose} onSave={async fields => {
     const values = Object.fromEntries(fields)
     for (const key of ['approvedSetbacks','actualSetbacks']) values[key] = Object.fromEntries(sides.map(side => [side, values[key + side]]))
@@ -32,9 +35,15 @@ function BuildingEditor({ building, onClose }) {
   }}>
     {[['name','Building name'],['location','Location'],['plotNumber','Plot number'],['permitNumber','Permit number']].map(([name,label]) => <TextField key={name} name={name} label={label} record={record}/>)}
     {numericFields.map(([name,label,min,max,step = 'any']) => <TextField key={name} name={name} label={label} type="number" min={min} max={max} step={step} record={record}/>)}
-    <SelectField name="construction" label="Construction status" options={config.construction} value={construction} onChange={event => setConstruction(event.target.value)} defaultValue={undefined}/>
+    <SelectField name="construction" label="Construction status" options={config.construction.filter(status => building || status !== 'Completed')} value={construction} onChange={event => setConstruction(event.target.value)} defaultValue={undefined}/>
     <TextField name="monitoringStartedOn" label="Satellite monitoring start (optional)" type="date" record={record} required={false}/>
-    {construction === 'Completed' && <TextField name="completedOn" label="Project completion date" type="date" max={new Date().toISOString().slice(0, 10)} record={record} required={false}/>}
+    {construction === 'Completed' && <>
+      <TextField name="completedOn" label="Project completion date" type="date" max={today()} record={record} required={false}/>
+      <SelectField name="completionInspectionId" label="Approved completion inspection" record={record}
+        required={record.construction !== 'Completed' || Boolean(record.completionInspectionId)}
+        options={[[ '', 'Select a passed inspection' ], ...completionVisits.map(visit => [visit.id, dateLabel(visit.date) + ' · ' + visit.stage + ' · ' + visit.inspector])]}/>
+      <div className="wide notice">Completion requires a passed Final completion inspection approved by a RAJUK administrator. Leave the completion date blank to use the inspection date. <a className="building-link" href={'#inspections/' + record.id} onClick={onClose}>Open inspections</a></div>
+    </>}
     <SelectField name="compliance" label="Compliance status" record={record} options={config.compliance.filter(status => status !== 'Confirmed violation' || record.compliance === status)}/>
     <SelectField name="inspector" label="Assigned inspector" record={record} options={[...new Set([...(record.inspector ? [record.inspector] : []), ...config.inspectors])]} required/>
     {['approvedSetbacks','actualSetbacks'].map((key,i) => sides.map(side => <TextField key={key+side} name={key+side} label={(i ? 'Measured ' : 'Approved ') + side.toLowerCase() + ' setback (m)'} type="number" min="0" step="any" record={{ [key+side]: record[key][side] }}/>))}
@@ -80,7 +89,7 @@ export function Registry({ id, query }) {
       ]]
     ]
     return <>
-      <PageHeading eyebrow={'BUILDING REGISTRY / ' + id} title={building.name} detail={building.location + ' · ' + building.permitNumber} action={<><a href="#registry" className="button">All buildings</a><button className="button primary" onClick={() => requireWrite(() => setEdit(true))}><Pencil size={16}/> Edit building</button></>}/>
+      <PageHeading eyebrow={'BUILDING REGISTRY / ' + id} title={building.name} detail={building.location + ' · ' + building.permitNumber} action={<><a href="#registry" className="button">All buildings</a><a href={'#timeline/' + id} className="button">Project timeline</a><button className="button primary" onClick={() => requireWrite(() => setEdit(true))}><Pencil size={16}/> Edit building</button></>}/>
       <div className="site-snapshot">
         <div><span className="task-icon task-green"><ClipboardCheck size={21}/></span><span><small>Stages visited</small><strong>{checkedStages} / {stageList.length}</strong></span><progress aria-label="Inspection stages visited" value={checkedStages} max={stageList.length}/></div>
         <div><span className="task-icon task-blue"><Construction size={21}/></span><span><small>Recorded construction progress</small><strong>{latestProgress ? latestProgress.percent + '%' : '—'}</strong></span><progress aria-label="Recorded construction progress" value={latestProgress?.percent ?? 0} max={100}/></div>
@@ -91,9 +100,12 @@ export function Registry({ id, query }) {
         <ActionGrid label={label} actions={actions.map(([path,label,icon,description,tone]) => ({href:'#' + path + '/' + id,label,icon,description,tone}))}/>
       </section>)}</div>
       <div className="dashboard-grid"><Card title="Site location" action={<Badge>{building.compliance}</Badge>}><BuildingMap buildings={[building]} selected={building} compact/></Card>
-      <Card title="Building details"><dl className="details">{[['Building ID',id],['Plot number',building.plotNumber],['Permit number',building.permitNumber],['Construction',building.construction],['Inspector',building.inspector],['Plot area',format(building.plotArea) + ' m²'],['Actual / approved floors',building.actualFloors + ' / ' + building.approvedFloors],['Actual / approved height',format(building.actualHeight) + ' / ' + format(building.approvedHeight) + ' m']].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></Card></div>
+      <Card title="Building details"><dl className="details">{[['Building ID',id],['Plot number',building.plotNumber],['Permit number',building.permitNumber],['Construction',building.construction],['Inspector',building.inspector],['Plot area',format(building.plotArea) + ' m²'],['Actual / approved floors',building.actualFloors + ' / ' + building.approvedFloors],['Actual / approved height',format(building.actualHeight) + ' / ' + format(building.approvedHeight) + ' m']].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        {building.completedOn && <div><dt>Completion date</dt><dd>{dateLabel(building.completedOn)}</dd></div>}
+        {building.completionInspectionId && <div><dt>Verified by</dt><dd><a className="building-link" href={'#inspections/' + id + '/' + building.completionInspectionId}>Approved completion inspection</a></dd></div>}
+      </dl></Card></div>
       <Card title="Recent record history" className="section-gap"><Table rows={audit.slice(0,8)} columns={[[ 'Action', r => r.action ],[ 'User', r => r.actor ],[ 'Details', r => r.details || '—' ]]}/></Card>
-      {edit && <BuildingEditor building={building} onClose={() => setEdit(false)}/>}
+      {edit && <BuildingEditor building={building} inspections={inspections} onClose={() => setEdit(false)}/>}
     </>
   }
   const rows = buildings.filter(b => (!status || b.compliance === status) && (!constructionStatus || b.construction === constructionStatus) && [b.id,b.name,b.location,b.permitNumber,b.plotNumber].join(' ').toLowerCase().includes(search.toLowerCase()))

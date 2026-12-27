@@ -5,6 +5,7 @@ import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { seed } from './demo.js'
 
 export const collections = ['permits','plans','progress','inspections','evidence','cases','analyses','integrations','audit']
+const storedCollections = [...collections, 'exceptions']
 export const roles = ['Administrator','Inspector','Viewer']
 
 export function openStore(directory, { serviceMode = false, administrator } = {}) {
@@ -18,7 +19,7 @@ export function openStore(directory, { serviceMode = false, administrator } = {}
       role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, secret TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id), expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    ${collections.map(table => `CREATE TABLE IF NOT EXISTS ${table} (
+    ${storedCollections.map(table => `CREATE TABLE IF NOT EXISTS ${table} (
       id TEXT PRIMARY KEY, building_id TEXT NOT NULL REFERENCES buildings(id), data TEXT NOT NULL
     ); CREATE INDEX IF NOT EXISTS ${table}_building ON ${table}(building_id);`).join('\n')}
   `)
