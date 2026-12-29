@@ -15,16 +15,31 @@ const districts = [
 const tones = { approved: '#008d69', observed: '#7258d3', plot: '#52697c', outside: '#e58b24', encroachment: '#dc4545' }
 const defaultRajuk = () => Object.fromEntries(RAJUK_LAYERS.map(layer => [layer.key, false]))
 const rsMauzaLayer = RAJUK_LAYERS.find(layer => layer.key === 'rsMauza')
+const streetTiles = {
+  url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  maxNativeZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}
+const aerialTiles = {
+  url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  maxNativeZoom: 19,
+  attribution: '<a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9">Esri World Imagery</a> · Esri, Vantor, Earthstar Geographics, and the GIS User Community'
+}
 
-export function MapLegend({ technical = false }) {
-  return <div className="map-legend">{Object.entries(technical ? { 'Approved footprint': tones.approved, 'Observed footprint': tones.observed, 'Plot boundary': tones.plot, 'Outside approved': tones.outside, 'Outside plot': tones.encroachment } : colors).map(([label, color]) => <span key={label}><i style={{ backgroundColor: color }}/>{label}</span>)}</div>
+export function MapLegend({ technical = false, footprintsOnly = false }) {
+  const footprints = { 'Approved footprint': tones.approved, 'Observed footprint': tones.observed, 'Plot boundary': tones.plot }
+  const entries = technical
+    ? { ...footprints, ...(!footprintsOnly && { 'Outside approved': tones.outside, 'Outside plot': tones.encroachment }) }
+    : colors
+  return <div className="map-legend">{Object.entries(entries).map(([label, color]) => <span key={label}><i style={{ backgroundColor: color }}/>{label}</span>)}</div>
 }
 
 export default function BuildingMap({
   buildings = [], selected, technical = false, analysis, compact = false, controls = false,
   plots = [], selectedPlotId = '', boundaryFeature = null, inspectPoint = null,
   onInspectPoint, onRsPlotPoint, fitPlotsKey = '', rajukRequest = null, showDossierLinks = true,
-  onRajukPlotPoint, rajukPlotPoint, rajukPlotViewer, surveyImage, expanded = false, onExpandedChange, expandedDetails
+  onRajukPlotPoint, rajukPlotPoint, rajukPlotViewer, surveyImage, expanded = false, onExpandedChange, expandedDetails,
+  aerial = false, showFootprints = true
 }) {
   const element = useRef(null)
   const map = useRef(null)
@@ -77,9 +92,6 @@ export default function BuildingMap({
     districts.forEach(([label, lat, lng]) => L.marker([lat, lng], {
       pane: 'offline', interactive: false, icon: L.divIcon({ className: 'district', html: label, iconSize: [120, 14], iconAnchor: [60, 7] })
     }).addTo(instance))
-    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }).on('tileerror', () => setTileError(true)).on('tileload', () => setTileError(false)).addTo(instance)
     rajukGroup.current = L.layerGroup().addTo(instance)
     boundaryGroup.current = L.layerGroup().addTo(instance)
     plotGroup.current = L.layerGroup().addTo(instance)
@@ -89,8 +101,26 @@ export default function BuildingMap({
     onZoom()
     const observer = new ResizeObserver(() => instance.invalidateSize({ animate: false }))
     observer.observe(element.current)
-    return () => { observer.disconnect(); instance.off('zoomend', onZoom); tiles.off(); instance.remove() }
+    return () => { observer.disconnect(); instance.off('zoomend', onZoom); instance.remove() }
   }, [])
+
+  useEffect(() => {
+    const { url, ...options } = aerial ? aerialTiles : streetTiles
+    setTileError(false)
+    let loaded = 0
+    let failed = 0
+    const tiles = L.tileLayer(url, { ...options, maxZoom: 22 })
+    if (aerial) {
+      tiles.on('loading', () => { loaded = 0; failed = 0 })
+        .on('tileerror', () => { failed++ })
+        .on('tileload', () => { loaded++ })
+        .on('load', () => setTileError(failed > 0 && loaded === 0))
+    } else {
+      tiles.on('tileerror', () => setTileError(true)).on('tileload', () => setTileError(false))
+    }
+    tiles.addTo(map.current)
+    return () => tiles.off().remove()
+  }, [aerial])
 
   const positions = buildings.map(({ lat, lng }) => lat + ',' + lng).join(';')
   useEffect(() => {
@@ -139,13 +169,13 @@ export default function BuildingMap({
         interactive: !mapToolActive, keyboard: !mapToolActive,
         title: building.name, icon: L.divIcon({ className: 'building-marker', html: '<span style="background:' + color + '"></span>', iconSize: [22, 22], iconAnchor: [11, 11] })
       }).bindPopup(popup).addTo(group)
-      if (!compact) Object.entries({ ...building.geometry, outside: technical ? analysis?.outside : null, encroachment: technical ? analysis?.encroachment : null }).forEach(([key, geometry]) => {
+      if (!compact && showFootprints) Object.entries({ ...building.geometry, outside: technical ? analysis?.outside : null, encroachment: technical ? analysis?.encroachment : null }).forEach(([key, geometry]) => {
         if (!show[key] || !geometry) return
         const stroke = technical || key === 'plot' ? tones[key] : color
         L.geoJSON(geometry, { interactive: !mapToolActive, style: { color: stroke, weight: key === 'plot' ? 2 : 2.5, dashArray: key === 'plot' ? '6 4' : undefined, fillOpacity: key === 'plot' ? .03 : key === 'outside' || key === 'encroachment' ? .55 : .22 } }).bindPopup(popup).addTo(group)
       })
     })
-  }, [buildings, selected, show, technical, analysis, compact, mapToolActive, showDossierLinks, rajukRsView])
+  }, [buildings, selected, show, technical, analysis, compact, mapToolActive, showDossierLinks, rajukRsView, showFootprints])
 
   // Sync optional RAJUK Masterplan / DAP cached tile overlays.
   useEffect(() => {
@@ -325,7 +355,7 @@ export default function BuildingMap({
     : measure === 'distance' && points.length >= 2 ? format(length(lineString(points), { units: 'meters' })) + ' m' : 'Click the map to add points'
 
   const statusMessages = [
-    tileError && 'OpenStreetMap unavailable · locality labels only',
+    tileError && (aerial ? 'Aerial tiles are unavailable here. Try zooming out.' : 'OpenStreetMap unavailable · locality labels only'),
     surveyImageError && 'Uploaded image unavailable on the map',
     failedRajuk.length > 0 && 'RAJUK layer unavailable: ' + failedRajuk.map(l => l.shortLabel).join(', ')
   ].filter(Boolean)
@@ -337,7 +367,7 @@ export default function BuildingMap({
     </div>}
     <div className={rajukPlotViewer ? "map-body map-body-with-parcel" : "map-body"}>
       <div className="map-viewport">
-        <div ref={element} className="map-canvas" aria-label="Interactive Dhaka map"/>
+        <div ref={element} className="map-canvas" aria-label={aerial ? 'Detailed aerial map of the project' : 'Interactive Dhaka map'}/>
         {statusMessages.length > 0 && <span className="map-offline" role="status">{statusMessages.join(' · ')}</span>}
         {activeRajuk.length > 0 && controls && <span className="map-active-source">RAJUK: {activeRajuk.map(l => l.shortLabel).join(', ')}</span>}
         {zoomBlocked.length > 0 && controls && <button type="button" className={'map-zoom-hint ' + (measure ? 'above-measure' : '')} onClick={() => zoomToLayer(Math.max(...zoomBlocked.map(l => l.minZoom)))}>

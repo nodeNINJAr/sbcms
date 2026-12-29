@@ -2,6 +2,7 @@ import { booleanValid, area } from '@turf/turf'
 import { sampleGeometries } from './spatial.js'
 import { categories, checklist, stages } from './demo.js'
 import { activityFindings, completionStage, heightAboveGround } from '../shared/constructionMonitoring.js'
+import { checklistForStage, checklistVersion } from '../shared/inspectionChecklist.js'
 
 export const construction = ['Planned','Under construction','Completed','On hold']
 export const compliance = ['Compliant','Needs review','Confirmed violation','Pending review']
@@ -149,16 +150,32 @@ export function buildingValues(body, previous) {
   }
 }
 
+function inspectionValues(body, building, previous) {
+  const stage = choice(body.stage, [...stages(building.approvedFloors), completionStage, previous?.stage].filter(Boolean), 'inspection stage')
+  const status = choice(body.status, inspectionStatuses, 'inspection outcome')
+  const version = body.checklistVersion ?? previous?.checklistVersion
+  assert(version == null || version === checklistVersion, 'Select a supported checklist version.')
+  const items = version ? checklistForStage(stage) : checklist
+  const outcomes = [...(status === 'Pending' ? ['Not assessed'] : []), 'Pass', 'Concern', 'N/A']
+  const results = Object.fromEntries(items.map(item => [item, choice(body.checklist?.[item], outcomes, item)]))
+  const notes = Object.fromEntries(items.map(item => [
+    item, string(body.checklistNotes?.[item] ?? previous?.checklistNotes?.[item] ?? '', item + ' reason',
+      !version || !['Concern','N/A'].includes(results[item]), 1000)
+  ]).filter(([, note]) => note))
+  if (version && status === 'Passed') {
+    const checks = Object.values(results)
+    assert(!checks.includes('Concern') && checks.includes('Pass'), 'A passed inspection needs at least one passing check and no unresolved concerns.')
+  }
+  return {
+    stage, status, inspector: string(body.inspector, 'Inspector', false, 120), date: date(body.date),
+    observations: string(body.observations ?? '', 'Observations', true), checklist: results,
+    checklistNotes: notes, ...(version && { checklistVersion: version })
+  }
+}
+
 export function recordValues(table, body, building, previous) {
   switch (table) {
-    case 'inspections': return {
-      stage: choice(body.stage, [...stages(building.approvedFloors), completionStage, previous?.stage].filter(Boolean), 'inspection stage'),
-      status: choice(body.status, inspectionStatuses, 'inspection outcome'),
-      inspector: string(body.inspector, 'Inspector', false, 120), date: date(body.date),
-      observations: string(body.observations ?? '', 'Observations', true),
-      checklist: Object.fromEntries(checklist.map(item => [item, choice(body.checklist?.[item],
-        body.status === 'Pending' ? ['Pass','Concern','Not assessed'] : ['Pass','Concern','N/A'], item)]))
-    }
+    case 'inspections': return inspectionValues(body, building, previous)
     case 'cases': {
       const status = choice(body.status, caseStatuses, 'case status')
       assert((previous ? caseTransitions[previous.status] : ['Potential deviation']).includes(status),

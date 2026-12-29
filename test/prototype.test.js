@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createApp } from '../server/index.js'
 import { monitoringExceptions } from '../server/monitoring.js'
+import { evidenceFolders } from '../shared/evidenceFolders.js'
 import { analyze, sampleGeometries } from '../server/spatial.js'
 import { RAJUK_LAYERS, RAJUK_MASTERPLAN_URL, rajukPlotUrl } from '../src/layers.js'
 import { modelViewports } from '../src/modelScene.js'
 import { compareSiteHeights, completionStage, heightAboveGround } from '../shared/constructionMonitoring.js'
+import { checklistForStage, checklistVersion } from '../shared/inspectionChecklist.js'
 import { archiveMonthDays, archiveMonthRange, projectArchiveRange, shiftArchiveMonth } from '../src/sentinelArchive.js'
 import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
@@ -431,6 +433,7 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const created = await request('/buildings','POST',{ ...buildings[0], name:'Test building', compliance:'Pending review', geometry:undefined },201)
   const scope = '/buildings/' + created.id
   assert.equal((await request(scope)).building.name,'Test building')
+  const manualProgress = await request(scope + '/records/progress','POST',{date:'2026-06-24',percent:70,notes:'Inspector estimate'},201)
   const permit = (await request(scope)).permits[0]
   const revised = await request('/records/permits/' + permit.id,'PUT',{...permit,number:'DEMO-TEST'})
   assert.equal((await request(scope)).building.permitNumber,revised.number)
@@ -450,6 +453,50 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const inspection = await request(scope + '/records/inspections','POST',form,201)
   const evidence = (await request(scope)).evidence[0]
   assert.equal(evidence.parentId, inspection.id)
+  const floorUpload = new FormData()
+  floorUpload.append('level', 'Ground floor')
+  floorUpload.append('files', form.get('files'))
+  const [libraryPhoto] = await request(scope + '/records/evidence', 'POST', floorUpload, 201)
+  assert.equal(libraryPhoto.level, 'Ground floor')
+  floorUpload.set('level', 'Missing floor')
+  await request(scope + '/records/evidence', 'POST', floorUpload, 400)
+  await request('/evidence/' + evidence.id + '/folder', 'PUT', { level: 'Ground floor' }, 409)
+  await request('/evidence/' + libraryPhoto.id + '/folder', 'PUT', { level: '' })
+  const dossierWithEvidence = await request(scope)
+  const folders = evidenceFolders(dossierWithEvidence.building, dossierWithEvidence.inspections, dossierWithEvidence.evidence)
+  assert.deepEqual(folders.get('').map(file => file.id), [libraryPhoto.id])
+  assert.deepEqual(folders.get('Foundation & plinth').map(file => file.id), [evidence.id])
+  assert.deepEqual(folders.get('Ground floor'), [])
+  assert.equal((await request('/evidence/' + libraryPhoto.id)).headers.get('content-type'), 'image/png')
+  const customRoute = scope + '/evidence-folders'
+  const custom = await request(customRoute, 'POST', { name: '  Roof repairs  ' }, 201)
+  assert.equal(custom.name, 'Roof repairs')
+  assert.deepEqual((await request(scope)).evidenceFolders.map(item => item.id), [custom.id])
+  await request(customRoute, 'POST', { name: 'roof repairs' }, 409)
+  await request(customRoute, 'POST', { name: 'General evidence' }, 409)
+  floorUpload.set('level', custom.id)
+  await request('/buildings/BW-001/records/evidence', 'POST', floorUpload, 400)
+  const [customPhoto] = await request(scope + '/records/evidence', 'POST', floorUpload, 201)
+  await request('/evidence/' + libraryPhoto.id + '/folder', 'PUT', { level: custom.id })
+  const withCustom = await request(scope)
+  assert.deepEqual(evidenceFolders(withCustom.building, withCustom.inspections, withCustom.evidence, withCustom.evidenceFolders)
+    .get(custom.id).map(file => file.id), [customPhoto.id, libraryPhoto.id])
+  const folderPath = customRoute + '/' + custom.id
+  await request(folderPath, 'PUT', { name: 'Ground floor' }, 409)
+  await request('/buildings/BW-001/evidence-folders/' + custom.id, 'DELETE', undefined, 404)
+  const renamed = await request(folderPath, 'PUT', { name: 'Roof repair photos' })
+  assert.equal(renamed.id, custom.id)
+  assert.equal(renamed.name, 'Roof repair photos')
+  assert.equal((await request(scope)).evidence.find(file => file.id === customPhoto.id).level, custom.id)
+  const removed = await request(folderPath, 'DELETE')
+  assert.equal(removed.movedFiles, 2)
+  const afterDelete = await request(scope)
+  assert.deepEqual(afterDelete.evidenceFolders, [])
+  const afterDeleteFolders = evidenceFolders(afterDelete.building, afterDelete.inspections, afterDelete.evidence)
+  assert.deepEqual(afterDeleteFolders.get('').map(file => file.id), [customPhoto.id, libraryPhoto.id])
+  assert.deepEqual(afterDeleteFolders.get('Foundation & plinth').map(file => file.id), [evidence.id])
+  assert.equal((await request('/evidence/' + customPhoto.id)).headers.get('content-type'), 'image/png')
+  await request('/evidence/' + libraryPhoto.id + '/folder', 'PUT', { level: custom.id }, 400)
   assert.equal((await request('/evidence/' + evidence.id)).headers.get('content-type'),'image/png')
   const guest = await fetch(base + '/evidence/' + evidence.id)
   assert.equal(guest.status,401)
@@ -457,9 +504,25 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   const opened = await request(scope + '/records/cases','POST',caseRecord,201)
   assert.equal((await request(scope)).building.compliance,'Needs review')
   await request('/records/cases/' + opened.id,'PUT',{...opened,status:'Confirmed violation'},400)
-  const failedVisit = await request(scope + '/records/inspections','POST',{
-    ...options, status:'Failed', checklist:{...options.checklist,[config.checklist[0]]:'Concern'}
-  },201)
+  const stageChecks = checklistForStage(options.stage)
+  const finding = stageChecks[0]
+  const guidedVisit = {
+    ...options, status:'Failed', checklistVersion,
+    checklist: Object.fromEntries(stageChecks.map(item => [item, item === finding ? 'Concern' : 'Pass'])),
+    checklistNotes: { [finding]: 'Footing location needs remeasurement.' }
+  }
+  const visitRoute = scope + '/records/inspections'
+  await request(visitRoute,'POST',{ ...guidedVisit, checklistNotes:{} },400)
+  await request(visitRoute,'POST',{ ...guidedVisit, status:'Passed' },400)
+  const findingPhoto = new FormData()
+  findingPhoto.append('record', JSON.stringify({ ...guidedVisit, checklistPhotoItems: [checklistForStage('Floor 1')[0]] }))
+  findingPhoto.append('files', form.get('files'))
+  await request(visitRoute,'POST',findingPhoto,400)
+  findingPhoto.set('record', JSON.stringify({ ...guidedVisit, checklistPhotoItems: [finding] }))
+  const failedVisit = await request(visitRoute,'POST',findingPhoto,201)
+  const failedEvidence = (await request(scope)).evidence.find(file => file.parentId === failedVisit.id)
+  assert.equal(failedEvidence.checklistItem, finding)
+  assert.deepEqual(failedVisit.checklistNotes, guidedVisit.checklistNotes)
   const followUp = await request(scope + '/records/inspections','POST',{
     ...options, stage: completionStage, status:'Pending', date:'2026-07-03'
   },201)
@@ -476,7 +539,10 @@ test('buildings, roles, inspections, attachments and case transitions persist th
     await request('/login','POST',{ email:'admin@sbcms.demo',password:'SBCMS2025!' })
     return request('/records/inspections/' + visit.id + '/review','POST',{ submissionId: submission.approval.submissionId, decision: 'Approved' })
   }
-  await approveAsAdmin(failedVisit)
+  const approvedFinding = await approveAsAdmin(failedVisit)
+  assert.deepEqual(approvedFinding.approval.submissions[0].checklistNotes, guidedVisit.checklistNotes)
+  assert.deepEqual(approvedFinding.approval.submissions[0].fileIds, [failedEvidence.id])
+  assert.equal((await request(scope)).inspectionProgress.verified, 0)
   await request('/records/cases/' + opened.id,'PUT',confirmed)
   assert.equal((await request(scope)).building.compliance,'Confirmed violation')
   const resolved = {...confirmed,status:'Resolved',reinspection:'Completed',action:'Site corrected'}
@@ -492,8 +558,20 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   await request(scope,'PUT',completionWith(failedVisit.id),409)
   await request(scope,'PUT',completionWith(followUp.id),409)
   await approveAsAdmin(inspection)
+  const afterFoundation = (await request(scope)).inspectionProgress
+  assert.equal(afterFoundation.verified, 1)
+  assert.equal(afterFoundation.total, created.approvedFloors + 2)
+  assert.equal(afterFoundation.stages[0].visitId, inspection.id)
+  const repeat = await request(scope + '/records/inspections', 'POST', { ...options, date: '2026-06-25' }, 201)
+  await approveAsAdmin(repeat)
+  assert.equal((await request(scope)).inspectionProgress.verified, 1)
   await request(scope,'PUT',completionWith(inspection.id),409)
   assert.deepEqual((await approveAsAdmin(followUp)).surveyIds,[reading.id])
+  const approvedProgress = await request(scope)
+  assert.equal(approvedProgress.inspectionProgress.verified, 2)
+  assert.equal(approvedProgress.inspectionProgress.stages.at(-1).visitId, followUp.id)
+  assert.deepEqual(approvedProgress.progress, [manualProgress])
+  assert.equal(approvedProgress.building.construction, beforeCompletion.construction)
   await request('/records/cases/' + opened.id,'PUT',resolved)
   await request('/records/inspections/' + followUp.id,'PUT',{...options,status:'Failed',date:followUp.date},409)
   assert.equal((await request(scope)).building.compliance,'Pending review')
@@ -535,6 +613,9 @@ test('buildings, roles, inspections, attachments and case transitions persist th
   assert.equal(readdirSync(join(directory,'uploads')).length, uploadsBefore + 1)
 
   await request('/login','POST',{email:viewer.email,password:'ViewerPass123'})
+  await request(customRoute, 'POST', { name: 'Viewer folder' }, 403)
+  await request(folderPath, 'PUT', { name: 'Viewer rename' }, 403)
+  await request(folderPath, 'DELETE', undefined, 403)
   await request('/buildings','POST',{},403)
   await request(scope + '/models','POST',goodModel,403)
   await request('/models/' + uploadedModel.id,'DELETE',undefined,403)

@@ -1,12 +1,12 @@
 import { useEffect, useState, createContext, useContext } from 'react'
 import { ArrowUpRight, Building2, ChevronDown, CircleAlert, FileText, LoaderCircle, X } from 'lucide-react'
+export { stages } from '../shared/constructionMonitoring'
 
 export const AppContext = createContext()
 export const useApp = () => useContext(AppContext)
 export const today = () => new Date().toISOString().slice(0, 10)
 export const format = (value, digits = 1) => value == null ? '—' : Number(value).toLocaleString('en', { maximumFractionDigits: digits })
 export const dateLabel = value => value ? new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—'
-export const stages = floors => ['Foundation & plinth', 'Ground floor', ...Array.from({ length: floors - 1 }, (_, i) => 'Floor ' + (i + 1))]
 export const colors = { 'Compliant': '#079e74', 'Needs review': '#e6a329', 'Confirmed violation': '#e36964', 'Pending review': '#8496ab' }
 
 export async function api(path, { method = 'GET', body } = {}) {

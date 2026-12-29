@@ -62,7 +62,7 @@ export function Registry({ id, query }) {
   const dossier = useLoad(id ? '/buildings/' + id : null, version)
   if (id && !dossier.data) return <Loading error={dossier.error}/>
   if (id) {
-    const { building, inspections, evidence, cases, analyses, permits, plans, progress, audit } = dossier.data
+    const { building, inspections, evidence, cases, analyses, permits, plans, progress, audit, inspectionProgress } = dossier.data
     const stageList = stages(building.approvedFloors)
     const checkedStages = stageList.filter(stage => inspections.some(visit => visit.stage === stage && visit.status !== 'Pending')).length
     const latestProgress = [...progress].sort((a,b) => b.date.localeCompare(a.date))[0]
@@ -91,8 +91,8 @@ export function Registry({ id, query }) {
     return <>
       <PageHeading eyebrow={'BUILDING REGISTRY / ' + id} title={building.name} detail={building.location + ' · ' + building.permitNumber} action={<><a href="#registry" className="button">All buildings</a><a href={'#timeline/' + id} className="button">Project timeline</a><button className="button primary" onClick={() => requireWrite(() => setEdit(true))}><Pencil size={16}/> Edit building</button></>}/>
       <div className="site-snapshot">
-        <div><span className="task-icon task-green"><ClipboardCheck size={21}/></span><span><small>Stages visited</small><strong>{checkedStages} / {stageList.length}</strong></span><progress aria-label="Inspection stages visited" value={checkedStages} max={stageList.length}/></div>
-        <div><span className="task-icon task-blue"><Construction size={21}/></span><span><small>Recorded construction progress</small><strong>{latestProgress ? latestProgress.percent + '%' : '—'}</strong></span><progress aria-label="Recorded construction progress" value={latestProgress?.percent ?? 0} max={100}/></div>
+        <div><span className="task-icon task-green"><ClipboardCheck size={21}/></span><span><small>Verified inspection stages</small><strong>{inspectionProgress.verified} / {inspectionProgress.total}</strong></span><progress aria-label="Verified inspection stages" value={inspectionProgress.verified} max={inspectionProgress.total}/></div>
+        <div><span className="task-icon task-blue"><Construction size={21}/></span><span><small>Reported construction progress</small><strong>{latestProgress ? latestProgress.percent + '%' : '—'}</strong></span><progress aria-label="Reported construction progress" value={latestProgress?.percent ?? 0} max={100}/></div>
         <div><span className="task-icon task-amber"><ShieldCheck size={21}/></span><span><small>Current compliance</small><Badge>{building.compliance}</Badge></span></div>
       </div>
       <div className="dossier-workflows">{groups.map(([label, actions]) => <section className="card dossier-group" key={label}>
@@ -420,7 +420,7 @@ export function GIS({ id, embed = false }) {
             <Badge>{plot.source === 'imported' ? 'Imported' : 'Demo'}</Badge>
           </button>) : <Empty>No matching plots.</Empty>}</div>
           <div className="notice" style={{ marginTop: 10 }}>
-            Use <strong>RAJUK RS Mauza</strong> or <strong>RS Plot</strong> to open the official viewer at the clicked location. Click a displayed parcel polygon to see its imported or demo attributes in SBCMS.
+            Use <strong>RAJUK RS Mauza</strong> or <strong>RS Plot</strong> to open the official viewer at the clicked location. Click a displayed parcel polygon to see its imported or demo attributes in Smart Structure.
           </div>
         </>}
       </Card>}

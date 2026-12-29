@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, Layers3 } from 'lucide-react'
 import { BuildingLink, Card, Empty, Loading, Select, dateLabel, format, today, useMutation } from './core'
 import { archiveMonthDays, archiveMonthRange, findArchiveScenes, projectArchiveRange, renderArchiveScene, sentinelSource, shiftArchiveMonth } from './sentinelArchive'
 import { activityFindings } from '../shared/constructionMonitoring'
+import { useImageZoom } from './ImageZoom'
+import BuildingMap, { MapLegend } from './Map'
 
 const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const cloudLabel = scene => scene.cloud == null ? 'Scene cloud cover unavailable' : format(scene.cloud) + '% scene cloud cover'
 const imageLabel = (label, preview) => label + ' · ' + dateLabel(preview.scene.date)
 
-export default function SatelliteCalendar({ building, progress, renderComparison, onSaved }) {
+export default function SatelliteCalendar({ building, progress, renderImagery, onSaved, aerial, onAerial }) {
   const { requireWrite, save } = useMutation()
+  const zoom = useImageZoom()
   const { id, lat, lng } = building
   const period = projectArchiveRange(building, progress, today())
   const firstMonth = period.start.slice(0, 7)
@@ -25,6 +28,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const [assessment, setAssessment] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [showFootprints, setShowFootprints] = useState(true)
 
   const month = lastMonth ? [firstMonth, requestedMonth || lastMonth].sort().at(-1) : null
   const shownMonth = lastMonth && month > lastMonth ? lastMonth : month
@@ -35,7 +39,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const currentResults = results?.key === searchKey ? results : null
 
   useEffect(() => {
-    if (!from || !to) return
+    if (aerial || !from || !to) return
     const controller = new AbortController()
     findArchiveScenes({ lat, lng }, { from, to }, controller.signal).then(scenes => {
       if (!controller.signal.aborted) setResults({ key: searchKey, scenes })
@@ -43,7 +47,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
       if (!controller.signal.aborted) setResults({ key: searchKey, error: error.message })
     })
     return () => controller.abort()
-  }, [lat, lng, from, to, searchKey])
+  }, [aerial, lat, lng, from, to, searchKey])
 
   const scenesByDay = new Map()
   for (const scene of currentResults?.scenes || []) {
@@ -61,7 +65,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   const finding = assessment && assessment.key === pairKey ? assessment.finding : 'Inconclusive'
 
   useEffect(() => {
-    if (!scene) return
+    if (aerial || !scene) return
     const controller = new AbortController()
     renderArchiveScene(scene, { lat, lng }, controller.signal).then(result => {
       if (!controller.signal.aborted) setPreviewResult({ sceneId: scene.id, preview: result })
@@ -69,7 +73,7 @@ export default function SatelliteCalendar({ building, progress, renderComparison
       if (!controller.signal.aborted) setPreviewResult({ sceneId: scene.id, error: error.message })
     })
     return () => controller.abort()
-  }, [scene, lat, lng])
+  }, [aerial, scene, lat, lng])
 
   const changeMonth = value => {
     if (!value) return
@@ -99,6 +103,13 @@ export default function SatelliteCalendar({ building, progress, renderComparison
     }
   })
 
+  if (aerial) return <Card title="Detailed aerial view" detail="Reference imagery from Esri World Imagery. Coverage and capture dates vary by location."
+    action={<label className="survey-overlay-toggle"><input type="checkbox" checked={showFootprints} onChange={event => setShowFootprints(event.target.checked)}/> Show recorded outlines</label>}>
+    <BuildingMap buildings={[building]} selected={building} technical aerial showFootprints={showFootprints} showDossierLinks={false}/>
+    {showFootprints && <MapLegend technical footprintsOnly/>}
+    <p className="method">Use the Satellite Calendar for dated comparisons, or upload a <a className="building-link" href={'#drone/' + id}>drone survey</a> for inspection evidence.</p>
+  </Card>
+
   if (!period.end || period.start > period.end) {
     return <Card title="Satellite Calendar" action={<BuildingLink buildingId={id}>Building registry</BuildingLink>}>
       <Empty>{!period.end ? 'Record the project completion date in the building registry to set the final day of satellite monitoring.' : 'The satellite monitoring period has not started yet.'}</Empty>
@@ -110,7 +121,10 @@ export default function SatelliteCalendar({ building, progress, renderComparison
   return <Card title="Satellite Calendar" detail={period.completed
     ? 'Monitoring ended ' + dateLabel(period.completion) + (building.completionInspectionId ? ' · Verified by an approved inspection' : '')
     : (building.monitoringStartedOn ? 'Monitoring from ' + dateLabel(period.start) + ' · ' : '') + 'Monitoring active'}
-    action={<a className="button small" href={sentinelSource} target="_blank" rel="noreferrer"><ExternalLink size={14}/> Sentinel-2 source</a>}>
+    action={<div className="filters">
+      <button type="button" className="button small" onClick={onAerial}><Layers3 size={14}/> Open detailed aerial view</button>
+      <a className="button small" href={sentinelSource} target="_blank" rel="noreferrer"><ExternalLink size={14}/> Sentinel-2 source</a>
+    </div>}>
     <div className="satellite-calendar-layout">
       <div className="satellite-calendar-controls">
         <div className="satellite-month">
@@ -143,12 +157,10 @@ export default function SatelliteCalendar({ building, progress, renderComparison
             {dayScenes.length > 1 && <Select aria-label="Satellite scene" value={scene.id} onChange={event => setRequestedScene(event.target.value)}
               options={dayScenes.map(item => [item.id, cloudLabel(item) + ' · ' + item.id])}/>}
           </div>
-          {imageError ? <p className="error" role="alert">{imageError}</p> : !preview ? <Loading/> : pair
-            ? renderComparison(pair.map((item, index) => ({ label: imageLabel(index ? 'Current' : 'Baseline', item), url: item.url })))
-            : <figure className="satellite-image">
-              <img src={preview.url} alt={'Sentinel‑2 satellite image centred on ' + building.name + ', captured ' + dateLabel(scene.date)}/>
-              <span aria-hidden="true" className="satellite-centre"/>
-            </figure>}
+          {imageError ? <p className="error" role="alert">{imageError}</p> : !preview ? <Loading/>
+            : renderImagery((pair || [preview]).map((item, index) => ({
+              id: item.scene.id, label: imageLabel(pair && index === 0 ? 'Baseline' : 'Current', item), url: item.url
+            })), zoom)}
           {pair && <label className="field">
             <span>Visual activity assessment</span>
             <Select value={finding} onChange={event => setAssessment({ key: pairKey, finding: event.target.value })} options={activityFindings}/>
@@ -162,7 +174,8 @@ export default function SatelliteCalendar({ building, progress, renderComparison
           </div>
           {baseline && <p className="satellite-note">Baseline: {dateLabel(baseline.scene.date)}{!pair && ' · Select a later capture to compare.'}</p>}
           {saveError && <p className="error" role="alert">{saveError}</p>}
-          <p className="satellite-note">Contains modified Copernicus Sentinel data ({[...new Set([baseline?.scene.date.slice(0, 4), scene.date.slice(0, 4)].filter(Boolean))].join(', ')}). Use the imagery for site-level screening and drone or field evidence for building detail.</p>
+          <p className="satellite-note">The marker shows the project location. Zoom magnifies the original 10 m pixels. Use drone imagery for roof or floor detail.</p>
+          <p className="satellite-note">Contains modified Copernicus Sentinel data ({[...new Set([baseline?.scene.date.slice(0, 4), scene.date.slice(0, 4)].filter(Boolean))].join(', ')}).</p>
         </>}
         {!scene && currentResults?.scenes && <Empty>Select another month or adjust the cloud filter to find a capture.</Empty>}
       </div>

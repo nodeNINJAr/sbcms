@@ -1,28 +1,108 @@
 import { useRef, useState } from 'react'
-import { ArrowUpRight, Box, Building2, CalendarDays, Check, CircleAlert, ClipboardCheck, Clock3, Download, FileText, Flag, Layers3, Pencil, Plus, Search, ShieldCheck, Wrench } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Box, Building2, CalendarDays, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, Download, FileText, Flag, Folder, FolderPlus, Layers3, Pencil, Plus, Search, ShieldCheck, Trash2, Wrench } from 'lucide-react'
 import { Badge, BuildingLink, Card, Editor, Empty, Field, FileInput, NotesField, PageHeading, Loading, Select, SelectField, Table, TextField, dateLabel, format, stages, today, useApp, useLoad, useMutation } from './core'
 import { ScopedHeading } from './Buildings'
 import { StatusFilters } from './VisualActions'
 import { completionStage } from '../shared/constructionMonitoring'
+import { evidenceFolderOptions, evidenceFolders } from '../shared/evidenceFolders'
+import { checklistForStage, checklistVersion, legacyChecklist } from '../shared/inspectionChecklist'
 
-export function EvidenceFiles({ files, compact = false }) {
+export function EvidenceFiles({ files, compact = false, photoLinks = false, onMove }) {
   if (!files.length) return <Empty>No evidence files uploaded.</Empty>
   return <div className={compact ? 'attachment-links' : 'evidence-grid'}>{files.map(file => {
     const href = '/api/evidence/' + file.id
     if (compact) return <a key={file.id} className="building-link" href={href} target="_blank" rel="noreferrer">{file.title}<ArrowUpRight size={13}/></a>
+    const photo = <img src={href} alt={file.title} loading={photoLinks ? 'lazy' : undefined}/>
     return <article key={file.id} className="evidence-item">
-      {file.kind === 'Photo' ? <img src={href} alt={file.title}/> : file.kind === 'Video' ? <video controls preload="metadata" src={href}/> : file.kind === 'Model' ? <a className="document-preview model-preview" href={'#model/' + file.buildingId} aria-label={'Open ' + file.title + ' in 3D viewer'}><Box size={34}/></a> : <div className="document-preview"><FileText size={34}/></div>}
-      <div><strong>{file.title}</strong><small>{file.simulated ? 'Simulated evidence' : file.kind === 'Model' ? '3D model (.glb)' : file.kind}</small><a className="icon-button" aria-label={'Download ' + file.title} href={href + '?download=1'}><Download size={17}/></a></div>
+      {file.kind === 'Photo' ? (photoLinks ? <a className="evidence-photo-link" href={href} target="_blank" rel="noreferrer" aria-label={'Open ' + file.title}>{photo}</a> : photo)
+        : file.kind === 'Video' ? <video controls preload="metadata" src={href}/> : file.kind === 'Model' ? <a className="document-preview model-preview" href={'#model/' + file.buildingId} aria-label={'Open ' + file.title + ' in 3D viewer'}><Box size={34}/></a> : <div className="document-preview"><FileText size={34}/></div>}
+      <div><strong>{file.title}</strong><small>{file.simulated ? 'Simulated evidence' : file.kind === 'Model' ? '3D model (.glb)' : file.kind}</small>
+        {photoLinks && file.checklistItem && <small>{file.checklistItem}</small>}
+        <a className="icon-button" aria-label={'Download ' + file.title} href={href + '?download=1'}><Download size={17}/></a>
+        {onMove && file.parentType === 'building' && <button type="button" className="text-button evidence-move" aria-label={'Move ' + file.title + ' to folder'} onClick={() => onMove(file)}>Move to folder</button>}
+      </div>
     </article>
   })}</div>
+}
+
+function EvidenceLibrary({ dossier }) {
+  const { building, inspections, evidence, evidenceFolders: customFolders } = dossier
+  const { user } = useApp()
+  const { save } = useMutation()
+  const [folder, setFolder] = useState(null)
+  const [upload, setUpload] = useState(false)
+  const [folderAction, setFolderAction] = useState(null)
+  const [moving, setMoving] = useState(null)
+  const folders = evidenceFolders(building, inspections, evidence, customFolders)
+  const options = evidenceFolderOptions(building, inspections, customFolders)
+  const labels = new Map(options)
+  const canEdit = user?.role === 'Administrator' || user?.role === 'Inspector'
+  const custom = customFolders?.find(item => item.id === folder)
+  const folderPath = '/buildings/' + building.id + '/evidence-folders'
+  const destination = labels.has(folder) ? folder : ''
+  return <>
+    <ScopedHeading title="Evidence Library" detail="Browse site photos, videos and documents by floor or custom folder." id={building.id} module="evidence"
+      action={canEdit && <>
+        {folder === null && <button type="button" className="button" onClick={() => setFolderAction('create')}><FolderPlus size={17}/> New folder</button>}
+        <button type="button" className="button primary" onClick={() => setUpload(true)}><Plus size={17}/> Upload evidence</button>
+      </>}/>
+    <div className="record-context"><BuildingLink buildingId={building.id}>{building.name}</BuildingLink><span>{building.location} · {building.permitNumber}</span></div>
+    {folder === null ? <Card title="Evidence folders" detail={evidence.length + (evidence.length === 1 ? ' file' : ' files')}>
+      <div className="evidence-folders" aria-label="Evidence folders">
+        {[...folders].map(([level, files]) => {
+          const count = files.length
+          return <button type="button" className="evidence-folder" key={level} onClick={() => setFolder(level)}>
+            <span className="task-icon"><Folder size={19}/></span><span><strong>{labels.get(level) ?? level}</strong><small>{count} {count === 1 ? 'file' : 'files'}</small></span><ChevronRight size={15} aria-hidden="true"/>
+          </button>
+        })}
+      </div>
+    </Card> : <Card title={labels.get(folder) ?? (folders.has(folder) ? folder : 'Evidence folder')} action={<div className="filters">
+      <button type="button" className="button small" onClick={() => setFolder(null)}><ArrowLeft size={15}/> All folders</button>
+      {canEdit && custom && <>
+        <button type="button" className="button small" onClick={() => setFolderAction('rename')}><Pencil size={15}/> Rename folder</button>
+        <button type="button" className="button small" onClick={() => setFolderAction('delete')}><Trash2 size={15}/> Delete folder</button>
+      </>}
+    </div>}>
+      <EvidenceFiles files={folders.get(folder) || []} photoLinks onMove={canEdit ? setMoving : undefined}/>
+    </Card>}
+    {folderAction && folderAction !== 'delete' && <Editor title={custom ? 'Rename evidence folder' : 'New evidence folder'}
+      label={custom ? 'Save name' : 'Create folder'} onClose={() => setFolderAction(null)} onSave={async fields => {
+      const values = { name: fields.get('name') }
+      if (custom) await save(folderPath + '/' + custom.id, 'PUT', values, 'Folder renamed')
+      else await save(folderPath, 'POST', values, 'Folder created')
+    }}>
+      <TextField name="name" label="Folder name" record={custom} maxLength={80} autoFocus wide/>
+    </Editor>}
+    {folderAction === 'delete' && custom && <Editor title="Delete evidence folder" label="Delete folder" onClose={() => setFolderAction(null)} onSave={async () => {
+      const result = await save(folderPath + '/' + custom.id, 'DELETE', undefined, 'Folder deleted')
+      setFolder(result.movedFiles ? '' : null)
+    }}>
+      <p className="wide">Delete <strong>{custom.name}</strong>? Any files in this folder will move to General Evidence.</p>
+    </Editor>}
+    {upload && <Editor title="Upload evidence" label="Upload files" onClose={() => setUpload(false)} onSave={async fields => {
+      await save('/buildings/' + building.id + '/records/evidence', 'POST', fields, 'Evidence uploaded')
+      setFolder(fields.get('level'))
+    }}>
+      <SelectField name="level" label="Evidence folder" options={options} record={{ level: destination }}/>
+      <TextField name="title" label="Evidence title" wide required={false}/>
+      <FileInput required/>
+    </Editor>}
+    {moving && <Editor title="Move evidence" label="Move file" onClose={() => setMoving(null)} onSave={async fields => {
+      const level = fields.get('level')
+      await save('/evidence/' + moving.id + '/folder', 'PUT', { level }, 'Evidence moved')
+      setFolder(level)
+    }}>
+      <div className="wide">{moving.title}</div>
+      <SelectField name="level" label="Destination folder" options={options} record={{ level: destination }}/>
+    </Editor>}
+  </>
 }
 
 const info = {
   permits: ['Construction Permits','Record construction authorization and permit status.','Edit permit'],
   plans: ['Approved Plans','Maintain plan revisions and approved drawing files.','Add plan revision'],
-  progress: ['Construction Progress','Log site progress and review earlier updates.','Log progress'],
+  progress: ['Construction Progress','Track reported work and inspection verification.','Log progress'],
   inspections: ['Floor-wise Inspections','Record site visits and submit completed reports for RAJUK administrator review.','New inspection'],
-  evidence: ['Evidence Library','Review field photos, videos and documents linked to the building.','Upload evidence'],
   compliance: ['Compliance & Violations','Verify potential deviations and track corrective action.','Open case']
 }
 
@@ -68,6 +148,25 @@ export function InspectionSurveyEvidence({ visit, analyses, evidence, report = f
   </div>
 }
 
+export function InspectionFindings({ visit, files, detailsOnly = false, report = false }) {
+  return <div className="visit-checklist">
+    {Object.entries(visit.checklist).map(([item, outcome]) => {
+      const note = visit.checklistNotes?.[item]
+      const photos = files.filter(file => file.checklistItem === item)
+      if (detailsOnly && !note && !photos.length) return null
+      return <section key={item} className="visit-finding">
+        <div><strong>{item}</strong><Badge>{outcome === 'N/A' ? 'Not applicable' : outcome}</Badge></div>
+        {note && <p className="survey-review-notes">{note}</p>}
+        {photos.length > 0 && <EvidenceFiles files={photos} compact={!report}/>}
+      </section>
+    })}
+  </div>
+}
+
+export function generalInspectionEvidence(visit, files) {
+  return files.filter(file => !Object.hasOwn(visit.checklist, file.checklistItem))
+}
+
 export function InspectionApprovalBadge({ visit }) {
   return <Badge>{approvalStatus(visit)}</Badge>
 }
@@ -79,33 +178,49 @@ function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSav
   const table = module === 'compliance' ? 'cases' : module
   const values = { date: today(), inspector: building.inspector, stage, ...record }
   const [outcome, setOutcome] = useState(values.status || 'Pending')
+  const stageOptions = [...new Set([...(values.stage ? [values.stage] : []), ...stages(building.approvedFloors), completionStage])]
+  const [inspectionStage, setInspectionStage] = useState(stageOptions[0])
+  const legacy = record && record.stage === inspectionStage && !record.checklistVersion &&
+    Object.values(record.checklist).some(value => value !== 'Not assessed')
+  const checklistItems = legacy ? legacyChecklist : checklistForStage(inspectionStage)
   const [reinspection, setReinspection] = useState(values.reinspection || 'Not scheduled')
   const inspectorAccounts = config.inspectorAccounts || []
   const matchingInspectors = inspectorAccounts.filter(account => account.name === values.inspector)
   const assignedId = values.inspectorId || (matchingInspectors.length === 1 ? matchingInspectors[0].id : '')
   return <Editor title={record ? 'Edit ' + (module === 'compliance' ? 'compliance case' : module === 'progress' ? 'progress update' : module === 'inspections' ? 'inspection' : module === 'plans' ? 'plan' : 'permit') : info[module][2]} onClose={onClose} onSave={async fields => {
     const body = Object.fromEntries(fields)
-    const files = fields.getAll('files').filter(file => file.size > 0)
+    const attachments = fields.getAll('files').filter(file => file.size > 0).map(file => ({ file, item: null }))
     delete body.files
     if (module === 'inspections') {
-      body.checklist = Object.fromEntries(config.checklist.map((item,i) => [item, body['check' + i]]))
+      body.checklist = Object.fromEntries(checklistItems.map((item,i) => [item, fields.get('check' + i)]))
+      body.checklistNotes = Object.fromEntries(checklistItems.map((item,i) => [item, fields.get('check-note-' + i)]))
+      if (!legacy) body.checklistVersion = checklistVersion
+      checklistItems.forEach((item, index) => {
+        const name = 'check-photos-' + index
+        for (const file of fields.getAll(name).filter(file => file.size > 0)) attachments.push({ file, item })
+        delete body[name]
+        delete body['check' + index]
+        delete body['check-note-' + index]
+      })
+      if (attachments.length > 6) throw new Error('Attach up to 6 files per save, including checklist photos.')
+      if (attachments.some(({ item }) => item)) body.checklistPhotoItems = attachments.map(({ item }) => item)
       body.surveyIds = fields.getAll('surveyIds')
     }
-    if (module === 'evidence' && !files.length) throw new Error('Select at least one file.')
     const path = record ? '/records/' + table + '/' + record.id : '/buildings/' + building.id + '/records/' + table
     let payload = body
-    if (files.length) {
+    if (attachments.length) {
       const form = new FormData()
       form.append('record', JSON.stringify(body))
       if (body.title) form.append('title', body.title)
-      files.forEach(file => form.append('files', file))
+      attachments.forEach(({ file }) => form.append('files', file))
       payload = form
     }
     const saved = await save(path, record ? 'PUT' : 'POST', payload)
     if (module === 'inspections') onInspectionSaved(saved)
   }}>
     {module === 'inspections' && <>
-      <SelectField name="stage" label="Construction stage" record={values} options={[...new Set([...(values.stage ? [values.stage] : []), ...stages(building.approvedFloors), completionStage])]}/>
+      <SelectField name="stage" label="Construction stage" value={inspectionStage} defaultValue={undefined}
+        onChange={event => setInspectionStage(event.target.value)} options={stageOptions}/>
       <SelectField name="status" label="Inspection outcome" options={config.inspectionStatuses} value={outcome} onChange={event => setOutcome(event.target.value)} defaultValue={undefined}/>
       {user?.role === 'Administrator'
         ? <SelectField name="inspectorId" label="Assigned inspector" record={{ inspectorId: assignedId }} required options={[
@@ -113,7 +228,13 @@ function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSav
         ]}/>
         : <TextField name="inspector" label="Inspector" record={{ inspector: user?.name || values.inspector }} readOnly/>}
       <TextField name="date" label="Inspection date" record={values} type="date"/>
-      {config.checklist.map((item,i) => <SelectField key={item + outcome} name={'check' + i} label={item} record={values.checklist?.[item] && values.checklist[item] !== 'Not assessed' ? { ['check' + i]: values.checklist[item] } : null} options={outcome === 'Pending' ? ['Not assessed','Pass','Concern'] : [['','Select outcome'], 'Pass','Concern','N/A']} required/>)}
+      <fieldset className="wide stage-checklist" key={inspectionStage}>
+        <legend>{inspectionStage} checklist</legend>
+        <small>Up to 6 attachments per save, including checklist photos and general attachments.</small>
+        {checklistItems.map((item, index) => <ChecklistItemEditor key={item} item={item} index={index} outcome={outcome} legacy={legacy}
+          value={record?.checklist?.[item]} note={record?.checklistNotes?.[item]}
+          photos={dossier.evidence.filter(file => file.parentType === 'inspections' && file.parentId === record?.id && file.checklistItem === item)}/>)}
+      </fieldset>
       <NotesField name="observations" label="Inspector observations" record={values}/>
       <fieldset className="wide survey-evidence-options">
         <legend>Link existing survey evidence</legend>
@@ -124,7 +245,7 @@ function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSav
           </label>)
           : <small>Saved remote sensing and drone reviews for this building will appear here.</small>}
       </fieldset>
-      <FileInput label="Photos and videos" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"/>
+      <FileInput label="General photos and videos" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"/>
     </>}
     {module === 'compliance' && <>
       <SelectField name="category" label="Violation category" record={values} options={config.categories}/>
@@ -142,8 +263,25 @@ function RecordEditor({ module, dossier, record, stage, onClose, onInspectionSav
     {module === 'permits' && <><TextField name="number" label="Permit number" record={{ number: building.permitNumber, ...values }}/><TextField name="date" label="Permit date" record={values} type="date"/><SelectField name="status" label="Permit status" record={values} options={config.permitStatuses}/><NotesField record={values}/></>}
     {module === 'plans' && <><TextField name="title" label="Plan title" record={values}/><TextField name="revision" label="Revision" record={values}/><TextField name="date" label="Approval date" record={values} type="date"/><NotesField record={values}/>{!record && <FileInput label="Approved drawings" accept="application/pdf,image/jpeg,image/png,image/webp"/>}</>}
     {module === 'progress' && <><TextField name="date" label="Update date" record={values} type="date"/><TextField name="percent" label="Progress (%)" record={values} type="number" min="0" max="100" step="any"/><NotesField record={values}/></>}
-    {module === 'evidence' && <><TextField name="title" label="Evidence title" wide required={false}/><FileInput required/></>}
   </Editor>
+}
+
+function ChecklistItemEditor({ item, index, outcome, legacy, value, note, photos }) {
+  const [result, setResult] = useState(value || '')
+  const pending = outcome === 'Pending'
+  const choices = [pending ? ['Not assessed', 'Not assessed'] : ['', 'Select outcome'], 'Pass', 'Concern', ['N/A', 'Not applicable']]
+  const reasonRequired = !legacy && ['Concern','N/A'].includes(result)
+  return <div className="stage-check">
+    <SelectField name={'check' + index} label={item} options={choices}
+      value={['', 'Not assessed'].includes(result) ? (pending ? 'Not assessed' : '') : result}
+      defaultValue={undefined} onChange={event => setResult(event.target.value)} required/>
+    <TextField name={'check-note-' + index} label={item + (reasonRequired ? ' — reason' : ' — note (optional)')}
+      record={{ ['check-note-' + index]: note }} required={reasonRequired} maxLength={1000}/>
+    <Field label={item + ' — attach photos'} wide>
+      <input type="file" name={'check-photos-' + index} accept="image/jpeg,image/png,image/webp" multiple/>
+    </Field>
+    {photos.length > 0 && <EvidenceFiles files={photos} compact/>}
+  </div>
 }
 
 const visitOptions = visits => [['', 'Select a visit'], ...visits.map(visit => [
@@ -205,12 +343,19 @@ function InspectionReview({ visit, dossier, files }) {
   const plan = submitted ? submitted.plan : [...plans].filter(item => item.date <= visit.date).sort((a, b) => b.date.localeCompare(a.date))[0]
   const planFiles = plan?.fileIds ? evidence.filter(file => plan.fileIds.includes(file.id)) : evidence.filter(file => file.parentType === 'plans' && file.parentId === plan?.id)
   const evidenceFor = ids => evidence.filter(file => ids.includes(file.id))
+  const currentFiles = current.fileIds ? evidenceFor(current.fileIds) : files
+  const previousFiles = previous ? evidenceFor(previous.fileIds) : []
+  const currentGeneral = generalInspectionEvidence(current, currentFiles)
+  const previousGeneral = previous ? generalInspectionEvidence(previous, previousFiles) : []
   const fields = [
     ['Stage', previous?.stage, current.stage],
     ['Visit date', dateLabel(previous?.visitDate), dateLabel(current.visitDate || visit.date)],
     ['Outcome', previous?.status, current.status],
     ['Observations', previous?.observations, current.observations],
-    ...Object.keys({ ...previous?.checklist, ...current.checklist }).map(key => [key, previous?.checklist?.[key], current.checklist?.[key]])
+    ...Object.keys({ ...previous?.checklist, ...current.checklist }).flatMap(key => [
+      [key, previous?.checklist?.[key], current.checklist?.[key]],
+      [key + ' · Note', previous?.checklistNotes?.[key], current.checklistNotes?.[key]]
+    ])
   ]
   const previousNote = (visit.approval?.events || []).find(event => event.status === 'Changes requested' && event.submissionId === previous?.submissionId)?.note
   return <>
@@ -229,8 +374,8 @@ function InspectionReview({ visit, dossier, files }) {
       <section className="review-panel" aria-label="Inspector findings">
         <h4>Inspector findings</h4>
         <p className="survey-review-notes">{current.observations || 'No observations recorded.'}</p>
-        <div className="visit-checklist">{Object.entries(current.checklist).map(([key,value]) => <div key={key}><span>{key}</span><Badge>{value}</Badge></div>)}</div>
-        <EvidenceFiles files={current.fileIds ? evidenceFor(current.fileIds) : files} compact/>
+        <InspectionFindings visit={current} files={currentFiles}/>
+        {(!currentFiles.length || currentGeneral.length > 0) && <EvidenceFiles files={currentGeneral} compact/>}
         <InspectionSurveyEvidence visit={current} analyses={analyses} evidence={evidence}/>
       </section>
     </div>
@@ -242,8 +387,8 @@ function InspectionReview({ visit, dossier, files }) {
         ['Field', ([label]) => label], ['Earlier', ([, before]) => before || '—'], [reviewingEdits ? 'Draft' : 'Current', ([,, after]) => after || '—']
       ]}/>
       <div className="pad review-comparison">
-        <section><h4>Earlier evidence</h4><EvidenceFiles files={evidenceFor(previous.fileIds)} compact/><InspectionSurveyEvidence visit={previous} analyses={analyses} evidence={evidence}/></section>
-        <section><h4>{reviewingEdits ? 'Draft evidence' : 'Current evidence'}</h4><EvidenceFiles files={current.fileIds ? evidenceFor(current.fileIds) : files} compact/><InspectionSurveyEvidence visit={current} analyses={analyses} evidence={evidence}/></section>
+        <section><h4>Earlier evidence</h4><InspectionFindings visit={previous} files={previousFiles} detailsOnly/>{(!previousFiles.length || previousGeneral.length > 0) && <EvidenceFiles files={previousGeneral} compact/>}<InspectionSurveyEvidence visit={previous} analyses={analyses} evidence={evidence}/></section>
+        <section><h4>{reviewingEdits ? 'Draft evidence' : 'Current evidence'}</h4><InspectionFindings visit={current} files={currentFiles} detailsOnly/>{(!currentFiles.length || currentGeneral.length > 0) && <EvidenceFiles files={currentGeneral} compact/>}<InspectionSurveyEvidence visit={current} analyses={analyses} evidence={evidence}/></section>
       </div>
     </Card>}
   </>
@@ -318,6 +463,7 @@ export default function Records({ module, dossier, recordId }) {
   const { id } = building
   const table = module === 'compliance' ? 'cases' : module
   const items = dossier[table]
+  if (module === 'evidence') return <EvidenceLibrary dossier={dossier}/>
   const [title, description, action] = info[module]
   const edit = (record = null, stage = '') => requireWrite(() => setEditor({ record, stage }))
   const files = record => evidence.filter(item => item.parentType === table && item.parentId === record.id)
@@ -325,7 +471,6 @@ export default function Records({ module, dossier, recordId }) {
   const canEditVisit = visit => editableInspection(visit) && (user?.role === 'Administrator' || (user?.role === 'Inspector' && visit.assignedToMe))
   const allStages = stages(building.approvedFloors)
   const recent = [...items].sort((a,b) => (b.date || '').localeCompare(a.date || ''))
-  const progress = recent[0]?.percent ?? null
   const selectedVisit = module === 'inspections' ? items.find(item => item.id === detail) : null
   const showVisitPanel = () => {
     if (window.matchMedia('(max-width: 790px)').matches) {
@@ -357,10 +502,10 @@ export default function Records({ module, dossier, recordId }) {
         </div>}
         <Table rows={recent.filter(r => !stageFilter || stageFilter === r.stage)} empty={stageFilter ? 'No visits recorded for this level.' : 'No visits recorded.'} columns={[[ 'Stage', r => <button className="text-button" onClick={() => selectVisit(r.id)}>{r.stage}</button> ],[ 'Date', r => dateLabel(r.date) ],[ 'Inspector', r => r.inspector ],[ 'Outcome', r => <Badge>{r.status}</Badge> ],[ 'Approval', r => <InspectionApprovalBadge visit={r}/> ],[ 'Files', r => files(r).length ],[ 'Edit', r => canEditVisit(r) ? rowAction(r) : null ]]}/>
       </Card></div>
-    </div> : module === 'evidence' ? <Card title="Building Evidence"><EvidenceFiles files={items}/></Card> : <>
-      {module === 'progress' && <Card title="Latest Recorded Progress" className="section-gap bottom-gap"><div className="pad"><strong className="large-number">{progress == null ? '—' : progress + '%'}</strong><div className="progress-track"><i style={{width:(progress ?? 0) + '%'}}/></div><p>{building.actualFloors} of {building.approvedFloors} approved floors recorded · {building.construction}</p></div></Card>}
+    </div> : <>
+      {module === 'progress' && <ProgressOverview dossier={dossier} latest={recent[0]}/>}
       {module === 'plans' && <Card title="Approved Footprint" className="bottom-gap"><div className="pad"><div className="filters"><a className="button" href={'#deviation/' + id}>View approved geometry <ArrowUpRight size={15}/></a><a className="button" download={id + '-approved-plan.geojson'} href={'data:application/geo+json,' + encodeURIComponent(JSON.stringify({ type: 'FeatureCollection', features: [{ ...building.geometry.plot, properties: { layer: 'Plot boundary', buildingId: id } }, { ...building.geometry.approved, properties: { layer: 'Approved footprint', buildingId: id } }] }))}><Download size={15}/> Download site plan</a></div></div></Card>}
-      <Card title={module === 'compliance' ? 'Case Register' : title}>
+      <Card title={module === 'compliance' ? 'Case Register' : module === 'progress' ? 'Manual progress history' : title}>
         {module === 'compliance' && <div className="notice">Potential deviations require field verification. Confirmed violations and corrective actions are demonstration records.</div>}
         {module === 'compliance' ? <CaseCards cases={recent} dossier={dossier} edit={edit}/> : <Table rows={recent} columns={{
           permits: [[ 'Permit number', r => r.number ],[ 'Date', r => dateLabel(r.date) ],[ 'Status', r => <Badge>{r.status}</Badge> ],[ 'Notes', r => r.notes || '—' ],[ 'Edit', rowAction ]],
@@ -375,6 +520,38 @@ export default function Records({ module, dossier, recordId }) {
       selectVisit(visit.id)
     }}/>}
   </>
+}
+
+function ProgressOverview({ dossier, latest }) {
+  const { building, inspectionProgress } = dossier
+  const { verified, total, stages: required } = inspectionProgress
+  return <div className="progress-overview bottom-gap">
+    <Card title="Reported construction progress" detail="Work completed, as estimated by the inspector.">
+      <div className="pad">
+        {latest ? <>
+          <strong className="large-number">{latest.percent}%</strong>
+          <progress className="construction-progress-meter" aria-label="Reported construction progress" value={latest.percent} max={100}/>
+          <p>Reported {dateLabel(latest.date)}</p>
+          {latest.notes && <p className="survey-review-notes">{latest.notes}</p>}
+        </> : <p>No manual progress updates yet.</p>}
+        <p>{building.actualFloors} of {building.approvedFloors} approved floors recorded · {building.construction}</p>
+      </div>
+    </Card>
+    <Card title="Verified inspection progress" detail="Each required stage counts once after a passed inspection is approved."
+      action={<a className="button small" href={'#inspections/' + building.id}>Open inspections</a>}>
+      <div className="pad">
+        <strong className="large-number">{verified} of {total} stages verified</strong>
+        <progress className="construction-progress-meter" aria-label="Verified inspection stages" value={verified} max={total}/>
+      </div>
+      <Table rows={required.map(item => ({ ...item, id: item.stage }))} columns={[
+        ['Required stage', item => item.stage],
+        ['Verification', item => <Badge>{item.visitId ? 'Verified' : 'Awaiting verification'}</Badge>],
+        ['Passed visit', item => item.visitId
+          ? <a className="building-link" href={'#inspections/' + building.id + '/' + item.visitId}>{dateLabel(item.visitDate)} <ArrowUpRight size={13}/></a>
+          : '—']
+      ]}/>
+    </Card>
+  </div>
 }
 
 export function ComplianceOverview({ query }) {

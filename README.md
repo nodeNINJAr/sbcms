@@ -1,9 +1,9 @@
-# SBCMS
+# Smart Structure
 
-**Smart Building Monitoring & Compliance System**  
+**Building Monitoring & Compliance**
 Developed by Sustainable Research & Consultancy Limited (SRCL).
 
-A local demonstration of building monitoring under Rule 28 of the Dhaka Metropolitan Building Rules, 2025. SBCMS uses fictional building and inspection records and has no official RAJUK affiliation. The demonstration checklist covers foundation and plinth, the ground floor, and subsequent approved floors. See the [RAJUK rules and regulations](https://rajuk.portal.gov.bd/pages/static-pages/6922e0df933eb65569e28f3e) and the [Rule 28 reference](https://rmgcode.com/safety/dhaka-imarot-bidhimala-2025/bidhi-28/).
+A local demonstration of building monitoring under Rule 28 of the Dhaka Metropolitan Building Rules, 2025. Smart Structure uses fictional building and inspection records and has no official RAJUK affiliation. The demonstration checklist covers foundation and plinth, the ground floor, and subsequent approved floors. See the [RAJUK rules and regulations](https://rajuk.portal.gov.bd/pages/static-pages/6922e0df933eb65569e28f3e) and the [Rule 28 reference](https://rmgcode.com/safety/dhaka-imarot-bidhimala-2025/bidhi-28/).
 
 ## Run locally
 
@@ -59,6 +59,8 @@ In **Remote Sensing**, choose **Satellite calendar** to browse available Coperni
 To end satellite monitoring, submit a passed **Final completion** inspection for RAJUK administrator approval. In **Building Registry**, set the construction status to **Completed** and select the approved inspection. The calendar ends on the recorded completion date, which defaults to the inspection date.
 
 ## Follow up on project records
+
+**Construction Progress** shows the latest manual estimate and the number of verified inspection stages. Use **Log progress** to save a dated estimate and notes. A required stage, including **Final completion**, counts once when a passed inspection for that stage receives administrator approval.
 
 Open **Project Timeline** from a building dossier to browse dated permits, plans, progress, inspections, and survey evidence. Each event links to its source workspace. The **Exception Queue** flags overdue visits, submissions awaiting approval, and the latest survey reading above the current approved height at each measurement point and datum. Administrators can assign follow-up. Assignees can update its status and record a resolution note.
 

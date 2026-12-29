@@ -38,7 +38,7 @@ export function inspectionSnapshot(visit, building, plans, evidence, submissionI
   const files = (type, id) => evidence.filter(item => item.parentType === type && item.parentId === id).map(item => item.id)
   return {
     submissionId, date, visitDate: visit.date, stage: visit.stage, status: visit.status, observations: visit.observations,
-    checklist: visit.checklist, surveyIds: visit.surveyIds || [], fileIds: files('inspections', visit.id),
+    checklist: visit.checklist, checklistNotes: visit.checklistNotes, surveyIds: visit.surveyIds || [], fileIds: files('inspections', visit.id),
     approvedFloors: building.approvedFloors, approvedHeight: building.approvedHeight,
     plan: plan ? { title: plan.title, revision: plan.revision, date: plan.date, fileIds: files('plans', plan.id) } : null
   }

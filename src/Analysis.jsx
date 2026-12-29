@@ -5,8 +5,10 @@ import { ScopedHeading } from './Buildings'
 import BuildingMap, { MapLegend } from './Map'
 import DroneVideoComparison from './DroneVideoComparison'
 import HeightMonitoring from './HeightMonitoring'
+import { ImageZoomControls, useImageZoom } from './ImageZoom'
 import { activityFindings } from '../shared/constructionMonitoring'
 
+const HeightEstimate = lazy(() => import('./HeightEstimate'))
 const SatelliteCalendar = lazy(() => import('./SatelliteCalendar'))
 
 export function Comparison({ analysis, interactive = true }) {
@@ -123,15 +125,24 @@ function ImageryUpload({ building, type, video, onClose, onSaved }) {
 function CaptureImage({ capture }) {
   const [failed, setFailed] = useState(false)
   return failed ? <span className="imagery-unavailable" role="status">Image unavailable</span>
-    : <img src={capture.url} alt={capture.label} onError={() => setFailed(true)}/>
+    : <img src={capture.url} alt={capture.label} draggable={false} onError={() => setFailed(true)}/>
 }
 
-function Imagery({ captures }) {
+function Imagery({ captures, zoomable = false, archiveZoom }) {
   const [split, setSplit] = useState(50)
   const [view, setView] = useState(captures.length === 2 ? 'swipe' : 'current')
+  const localZoom = useImageZoom()
+  const zoom = archiveZoom || (zoomable ? localZoom : null)
   const before = captures.length === 2 ? captures[0] : null
   const current = captures.at(-1)
   const layers = view === 'side' ? captures : [current]
+  const viewportClass = 'imagery' + (archiveZoom ? ' archive-frame' : '') + (zoom?.scale > 1 ? ' imagery-zoomed' : '')
+  const renderLayer = capture => <div className="imagery-layer" style={zoom?.style}>
+    <CaptureImage capture={capture}/>
+    {archiveZoom && <span aria-hidden="true" className="satellite-centre"/>}
+  </div>
+  const divider = <input className={zoom ? 'image-slider-control' : 'image-slider'} type="range" min="0" max="100"
+    value={split} onChange={event => setSplit(Number(event.target.value))} aria-label="Before and after image comparison"/>
   return <div className="imagery-pad">
     {before && <div className="imagery-tools">
       <div className="segmented" role="group" aria-label="Imagery comparison mode">
@@ -141,18 +152,20 @@ function Imagery({ captures }) {
       </div>
       {view === 'swipe' && <button type="button" className="button small" onClick={() => setSplit(50)}>Reset divider</button>}
     </div>}
-    {view === 'swipe' ? <div className="imagery">
-      <div className="imagery-layer"><CaptureImage capture={before}/></div>
-      <div className="imagery-layer" style={{ clipPath: 'inset(0 0 0 ' + split + '%)' }}><CaptureImage capture={current}/></div>
+    {zoom && <ImageZoomControls zoom={zoom}/>}
+    {view === 'swipe' ? <div className={viewportClass} {...zoom?.viewport}>
+      {renderLayer(before)}
+      <div className="imagery-layer" style={{ clipPath: 'inset(0 0 0 ' + split + '%)' }}>{renderLayer(current)}</div>
       <span className="image-time left">{before.label}</span><span className="image-time right">{current.label}</span>
       <div className="image-divider" style={{ left: split + '%' }} aria-hidden="true"><i>↔</i></div>
-      <input className="image-slider" type="range" min="0" max="100" value={split} onChange={event => setSplit(Number(event.target.value))} aria-label="Before and after image comparison"/>
+      {!zoom && divider}
     </div> : <div className={view === 'side' ? 'imagery-pair' : undefined}>
-      {layers.map(capture => <figure className="imagery" key={capture.url}>
-        <div className="imagery-layer"><CaptureImage capture={capture}/></div>
+      {layers.map(capture => <figure className={viewportClass} key={capture.url} {...zoom?.viewport}>
+        {renderLayer(capture)}
         <figcaption className="image-time left">{capture.label}</figcaption>
       </figure>)}
     </div>}
+    {zoom && view === 'swipe' && <label className="image-divider-control"><span>Swipe divider</span>{divider}</label>}
   </div>
 }
 
@@ -190,7 +203,7 @@ function ImageryWorkspace({ type, dossier, record }) {
       {uploaded && <a className="button small" href={evidenceUrl(currentId) + '?download=1'}><Download size={14}/> {video ? 'Current video' : 'Download current image'}</a>}
     </div>}>
       {!uploaded && <div className="notice">These sample images are shared across demo sites. Upload captures for this building to begin a site-specific review.</div>}
-      {video ? <DroneVideoComparison captures={captures}/> : <Imagery captures={captures}/>}
+      {video ? <DroneVideoComparison captures={captures}/> : <Imagery captures={captures} zoomable={type === 'satellite'}/>}
       {uploaded && record.notes && <div className="survey-notes"><h3>Review notes</h3><p>{record.notes}</p></div>}
     </Card>
     <Card className="section-gap" title="Recorded Site Measurements"
@@ -221,7 +234,10 @@ export function AnalysisService({ module, dossier, query }) {
   const [error, setError] = useState('')
   const [uploadMode, setUploadMode] = useState(null)
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(query).get('review') || '')
-  const [showCalendar, setShowCalendar] = useState(() => module === 'remote' && new URLSearchParams(query).get('view') === 'satellite')
+  const [view, setView] = useState(module === 'remote' ? new URLSearchParams(query).get('view') : null)
+  const showHeight = view === 'height'
+  const showAerial = view === 'aerial'
+  const showCalendar = view === 'satellite' || showAerial
   const [type, title, description] = analysisModules[module]
   const records = analyses.filter(item => item.type === type && (item.simulated !== false || user))
   const imagery = type !== 'ai'
@@ -243,8 +259,8 @@ export function AnalysisService({ module, dossier, query }) {
 
   return <>
     <ScopedHeading title={title} detail={description} id={building.id} module={module} action={<>
-      {!showCalendar && <button className={'button' + (imagery ? '' : ' primary')} disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>}
-      {imagery && !showCalendar && <button className={'button' + (type === 'drone' ? '' : ' primary')} onClick={() => requireWrite(() => setUploadMode('image'))}>
+      {!showHeight && !showCalendar && <button className={'button' + (imagery ? '' : ' primary')} disabled={busy} onClick={run}><Play size={16}/> {busy ? 'Running…' : 'Run simulation'}</button>}
+      {imagery && !showHeight && !showCalendar && <button className={'button' + (type === 'drone' ? '' : ' primary')} onClick={() => requireWrite(() => setUploadMode('image'))}>
         <Upload size={16}/> {type === 'drone' ? 'Add drone survey' : 'Add imagery review'}
       </button>}
       {type === 'drone' && <button className="button primary" onClick={() => requireWrite(() => setUploadMode('video'))}>
@@ -252,13 +268,18 @@ export function AnalysisService({ module, dossier, query }) {
       </button>}
     </>}/>
     {type === 'satellite' && <div className="segmented satellite-workspace-tabs" role="group" aria-label="Remote sensing workspace">
-      <button type="button" aria-pressed={!showCalendar} onClick={() => setShowCalendar(false)}>Imagery reviews</button>
-      <button type="button" aria-pressed={showCalendar} onClick={() => setShowCalendar(true)}>Satellite calendar</button>
+      <button type="button" aria-pressed={!showHeight && !showCalendar} onClick={() => setView(null)}>Imagery reviews</button>
+      <button type="button" aria-pressed={view === 'satellite'} onClick={() => setView('satellite')}>Satellite calendar</button>
+      <button type="button" aria-pressed={showAerial} onClick={() => setView('aerial')}>Detailed aerial view</button>
+      <button type="button" aria-pressed={showHeight} onClick={() => setView('height')}>Measure height</button>
     </div>}
-    {showCalendar ? <Suspense fallback={<Loading/>}>
-      <SatelliteCalendar building={building} progress={progress}
-        renderComparison={captures => <Imagery key={captures.map(capture => capture.label).join(':')} captures={captures}/>}
-        onSaved={id => { setSelectedId(id); setShowCalendar(false) }}/>
+    {type === 'satellite' && <div hidden={!showHeight}><Suspense fallback={<Loading/>}>
+      <HeightEstimate key={building.id} building={building} onCalendar={() => setView('satellite')}/>
+    </Suspense></div>}
+    {showHeight ? null : showCalendar ? <Suspense fallback={<Loading/>}>
+      <SatelliteCalendar building={building} progress={progress} aerial={showAerial} onAerial={() => setView('aerial')}
+        renderImagery={(captures, zoom) => <Imagery key={captures.map(capture => capture.id).join(':')} captures={captures} archiveZoom={zoom}/>}
+        onSaved={id => { setSelectedId(id); setView(null) }}/>
     </Suspense> : <>
     {error && <p className="error" role="alert">{error}</p>}
     {type === 'drone' && <div className="bottom-gap"><HeightMonitoring building={building}

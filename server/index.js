@@ -1,3 +1,4 @@
+import { satelliteHeight } from './satelliteHeight.js'
 import express from 'express'
 import multer from 'multer'
 import { mkdirSync, unlinkSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs'
@@ -9,8 +10,9 @@ import { analyze } from './spatial.js'
 import { categories, checklist } from './demo.js'
 import { imageryMeasurements, simulateAnalysis, simulateIntegration, serviceNames, providers } from './services.js'
 import { assert, buildingValues, choice, string, recordValues, imageryValues, heightMeasurementValues, construction, compliance, caseStatuses, caseTransitions, inspectionStatuses, reviewStatuses, reinspectionStatuses, permitStatuses } from './validation.js'
-import { completionStage } from '../shared/constructionMonitoring.js'
+import { completionStage, verifiedInspectionProgress } from '../shared/constructionMonitoring.js'
 import { exceptionStatuses, inspectionSnapshot, monitoringExceptions } from './monitoring.js'
+import { evidenceFolderOptions } from '../shared/evidenceFolders.js'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const publicUser = 'id, name, email, role, active'
@@ -166,16 +168,50 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     return { ...record, approval: { status: approval.status, approvedAt: decision?.date, approvedBy: decision?.actor } }
   }
 
-  function saveFile(file, buildingId, parentType, parentId, title = file.originalname) {
+  function saveFile(file, buildingId, parentType, parentId, title = file.originalname, { level, checklistItem } = {}) {
     return insert('evidence', {
-      buildingId, parentType, parentId, title,
+      buildingId, parentType, parentId, title, ...(level && { level }), ...(checklistItem && { checklistItem }),
       kind: file.mimetype.startsWith('image/') ? 'Photo' : file.mimetype.startsWith('video/') ? 'Video' : 'Document',
       filename: file.filename, mime: file.mimetype, originalName: file.originalname, simulated: false
     })
   }
 
-  function saveFiles(req, buildingId, parentType, parentId) {
-    return (req.files || []).map(file => saveFile(file, buildingId, parentType, parentId, req.body.title?.trim() || file.originalname))
+  function saveFiles(req, buildingId, parentType, parentId, { level, visit, photoItems } = {}) {
+    const files = req.files || []
+    if (photoItems !== undefined) {
+      assert(visit && Array.isArray(photoItems) && photoItems.length === files.length,
+        'Match each inspection photo to a checklist item or the general attachments.')
+      photoItems.forEach((item, index) => {
+        assert(item === null || (typeof item === 'string' && Object.hasOwn(visit.checklist, item)
+          && imageryTypes.has(files[index].mimetype) && hasImageHeader(files[index])),
+        'Checklist evidence must be a valid photo for an item on the selected stage.')
+      })
+    }
+    return files.map((file, index) => saveFile(file, buildingId, parentType, parentId, req.body.title?.trim() || file.originalname,
+      { level, checklistItem: photoItems?.[index] }))
+  }
+
+  const folderOptions = building => new Map(evidenceFolderOptions(building, list('inspections', building.id), list('evidence_folders', building.id)))
+
+  function evidenceFolderLabel(building, level) {
+    const label = folderOptions(building).get(level)
+    assert(label, 'Select a valid evidence folder.')
+    return label
+  }
+
+  function customFolderName(building, value, currentId) {
+    const name = string(value, 'Folder name', false, 80).normalize('NFC')
+    assert(!/[\u0000-\u001f\u007f]/u.test(name), 'Folder names cannot contain control characters.')
+    const key = name.toLowerCase()
+    const taken = [...folderOptions(building)].some(([id, label]) => id !== currentId && label.toLowerCase() === key)
+    assert(!/^floor\s+\d+$/i.test(name) && !taken, 'A built-in or custom folder already uses this name.', 409)
+    return name
+  }
+
+  function customFolderFor(building, id) {
+    const folder = get('evidence_folders', id)
+    assert(folder?.buildingId === building.id, 'Custom evidence folder not found.', 404)
+    return folder
   }
 
   function visibleRecords(table, buildingId, user) {
@@ -310,7 +346,46 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
   api.get('/buildings/:id', (req, res) => {
     const building = buildingFor(req.params.id)
     const records = Object.fromEntries(collections.map(table => [table, visibleRecords(table, building.id, req.user)]))
-    res.set('Cache-Control', 'private, no-store').json({ building, analysis: analyze(building), ...records })
+    res.set('Cache-Control', 'private, no-store').json({
+      building, analysis: analyze(building), ...records, evidenceFolders: list('evidence_folders', building.id),
+      inspectionProgress: verifiedInspectionProgress(building.approvedFloors, records.inspections)
+    })
+  })
+  api.post('/buildings/:id/evidence-folders', access(), (req, res) => res.status(201).json(transaction(() => {
+    const building = buildingFor(req.params.id)
+    const name = customFolderName(building, req.body?.name)
+    const folder = insert('evidence_folders', { buildingId: building.id, name })
+    audit(building.id, 'Evidence folder created', req.user, name)
+    return folder
+  })))
+  api.put('/buildings/:id/evidence-folders/:folderId', access(), (req, res) => res.json(transaction(() => {
+    const building = buildingFor(req.params.id)
+    const folder = customFolderFor(building, req.params.folderId)
+    const name = customFolderName(building, req.body?.name, folder.id)
+    if (name === folder.name) return folder
+    const renamed = update('evidence_folders', folder.id, { ...folder, name })
+    audit(building.id, 'Evidence folder renamed', req.user, folder.name + ' → ' + name)
+    return renamed
+  })))
+  api.delete('/buildings/:id/evidence-folders/:folderId', access(), (req, res) => res.json(transaction(() => {
+    const building = buildingFor(req.params.id)
+    const folder = customFolderFor(building, req.params.folderId)
+    const files = list('evidence', building.id).filter(file => file.parentType === 'building' && file.level === folder.id)
+    for (const file of files) update('evidence', file.id, { ...file, level: '' })
+    db.prepare('DELETE FROM evidence_folders WHERE id = ?').run(folder.id)
+    audit(building.id, 'Evidence folder deleted', req.user, folder.name + ' · Moved to General evidence: ' + files.length)
+    return { movedFiles: files.length }
+  })))
+  api.get('/buildings/:id/satellite-height', async (req, res) => {
+    const building = buildingFor(req.params.id)
+    const year = Number(req.query.year)
+    assert(Number.isInteger(year) && year >= 2016 && year <= 2023, 'Choose an archive year from 2016 to 2023.')
+    try {
+      const result = await satelliteHeight(building, year)
+      res.set('Cache-Control', 'private, no-store').json({ year, ...result })
+    } catch {
+      res.status(502).json({ error: 'Open Buildings data unavailable. Retry or choose another year.' })
+    }
   })
   api.get('/buildings/:id/deviation', (req, res) => res.json(analyze(buildingFor(req.params.id))))
 
@@ -498,14 +573,16 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     assert(writable.includes(table) || table === 'evidence', 'Record type not found.', 404)
     if (table === 'evidence') {
       assert(req.files?.length, 'Select at least one file.')
-      audit(building.id, 'Evidence uploaded', req.user, req.body.title || '')
-      return saveFiles(req, building.id, 'building', building.id)
+      const level = req.body.level ?? ''
+      const label = evidenceFolderLabel(building, level)
+      audit(building.id, 'Evidence uploaded', req.user, [label, req.body.title].filter(Boolean).join(' · '))
+      return saveFiles(req, building.id, 'building', building.id, { level })
     }
     assert(!req.files?.length || ['inspections','plans'].includes(table), 'Attachments are available for inspection and plan records.')
     const input = req.is('multipart/form-data') ? JSON.parse(req.body.record || '{}') : req.body
     const previous = table === 'permits' ? list('permits', building.id)[0] : null
     const saved = saveRecord(table, input, building, req.user, previous)
-    saveFiles(req, building.id, table, saved.id)
+    saveFiles(req, building.id, table, saved.id, { visit: table === 'inspections' ? saved : null, photoItems: input?.checklistPhotoItems })
     return saved
   }))
 
@@ -517,7 +594,7 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     assert(!req.files?.length || ['inspections','plans'].includes(table), 'Attachments are available for inspection and plan records.')
     const input = req.is('multipart/form-data') ? JSON.parse(req.body.record || '{}') : req.body
     const saved = saveRecord(table, input, buildingFor(previous.buildingId), req.user, previous)
-    saveFiles(req, previous.buildingId, table, saved.id)
+    saveFiles(req, previous.buildingId, table, saved.id, { visit: table === 'inspections' ? saved : null, photoItems: input?.checklistPhotoItems })
     return saved
   }, 200))
 
@@ -555,6 +632,18 @@ export function createApp(directory = resolve(project, 'data'), options = {}) {
     if (existsSync(target)) unlinkSync(target)
     res.json({ ok: true })
   })
+
+  api.put('/evidence/:id/folder', access(), (req, res) => res.json(transaction(() => {
+    const file = get('evidence', req.params.id)
+    assert(file, 'Evidence file not found.', 404)
+    assert(file.parentType === 'building', 'Files linked to a record follow that record’s folder.', 409)
+    const level = req.body?.level
+    const label = evidenceFolderLabel(buildingFor(file.buildingId), level)
+    if (level === (file.level || '')) return file
+    const saved = update('evidence', file.id, { ...file, level })
+    audit(file.buildingId, 'Evidence folder changed', req.user, file.title + ' · ' + label)
+    return saved
+  })))
 
   api.get('/evidence/:id', (req, res) => {
     const file = get('evidence', req.params.id)
@@ -655,7 +744,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { app } = createApp(directory, { publicEmbed, serviceMode })
   const server = app.listen(port, host)
   server.on('listening', () => {
-    console.log('SBCMS is listening on http://' + host + ':' + server.address().port + (publicEmbed ? ' (read-only public map mode)' : ''))
+    console.log('Smart Structure is listening on http://' + host + ':' + server.address().port + (publicEmbed ? ' (read-only public map mode)' : ''))
   })
   server.on('error', error => { console.error(error.message); process.exitCode = 1 })
 }

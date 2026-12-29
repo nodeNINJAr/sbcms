@@ -29,7 +29,7 @@ const readRoute = () => {
 }
 
 function Login({ onClose, onLogin }) {
-  return <Editor title="Sign in to SBCMS" onClose={onClose} label="Sign in" onSave={async fields => onLogin(await api('/login',{ method:'POST', body:Object.fromEntries(fields) }))}>
+  return <Editor title="Sign in to Smart Structure" onClose={onClose} label="Sign in" onSave={async fields => onLogin(await api('/login',{ method:'POST', body:Object.fromEntries(fields) }))}>
     <TextField name="email" label="Email" type="email" autoComplete="username" wide/>
     <TextField name="password" label="Password" type="password" autoComplete="current-password" wide/>
   </Editor>
@@ -82,7 +82,7 @@ function App() {
   return <main className="workspace-entry">
     <section className="card">
       <Building2 size={26}/>
-      <h1>SBCMS</h1>
+      <h1>Smart Structure</h1>
       <p>Sign in to access the building inspection workspace.</p>
       {sessionError && <p className="error" role="alert">{sessionError}</p>}
       <button type="button" className="button primary" onClick={() => setLogin(true)}><LogIn size={16}/> Sign in</button>
@@ -135,7 +135,7 @@ function Workspace({ user, onLogout }) {
     <div className="shell">
       {sidebar && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setSidebar(false)}/>}
       <aside className={'sidebar ' + (sidebar ? 'open' : '')}>
-        <a className="brand" href="#dashboard"><span className="brand-mark"><Building2 size={24}/></span><div><strong>SBCMS</strong><span> ( Smart Building Monitoring & Compliance System ) </span></div></a>
+        <a className="brand" href="#dashboard"><span className="brand-mark"><Building2 size={24}/></span><div><strong>Smart Structure</strong><span>Building Monitoring &amp; Compliance</span></div></a>
         <nav aria-label="Main navigation">{groups.map(([label,list]) => <div className="nav-group" key={label}><p>{label}</p>{list.filter(([item]) => item !== 'inspection-approvals' || user?.role === 'Administrator').map(([item,title,Icon]) => <a key={item} href={hrefFor(item)} className={module === item ? 'active' : ''} aria-current={module === item ? 'page' : undefined}><Icon size={17}/><span>{title}</span>{module === item && <ChevronRight size={14}/>}</a>)}</div>)}</nav>
         <div className="sidebar-footer"><span className="srcl-mark">SRCL</span><div><strong>Developed by SRCL</strong><small>{config.data?.serviceMode ? 'Service workspace' : 'Demonstration workspace'}</small></div></div>
       </aside>
@@ -163,7 +163,7 @@ function EmbedApp() {
   const embedContext = { buildings: [], config: undefined, version: 0, user: null, reload: () => {}, notify: () => {}, requireWrite: () => {} }
   return <AppContext.Provider value={embedContext}>
     <div className="embed-shell">
-      <header className="embed-topbar"><span className="embed-brand"><Building2 size={18}/> SBCMS <small>Public Map</small></span><span>Demonstration prototype · No official RAJUK affiliation</span></header>
+      <header className="embed-topbar"><span className="embed-brand"><Building2 size={18}/> Smart Structure <small>Public Map</small></span><span>Demonstration prototype · No official RAJUK affiliation</span></header>
       <main className="embed-content"><GIS embed/></main>
     </div>
   </AppContext.Provider>

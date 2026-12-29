@@ -1,5 +1,9 @@
 import { area } from '@turf/turf'
 import { sampleGeometries } from './spatial.js'
+import { stages } from '../shared/constructionMonitoring.js'
+import { legacyChecklist as checklist } from '../shared/inspectionChecklist.js'
+
+export { stages, checklist }
 
 const sites = [
   ['Greenfield Heights','Dhanmondi',23.746,90.373], ['Lakeview Residency','Gulshan',23.793,90.412],
@@ -20,8 +24,6 @@ const sites = [
 ]
 
 export const inspectors = ['Nusrat Jahan', 'Arif Hasan', 'Farhana Islam', 'Tanvir Ahmed', 'Samira Rahman']
-export const checklist = ['Construction matches approved drawings', 'Dimensions and alignment verified', 'Site safety and access checked', 'Photographic evidence reviewed']
-export const stages = floors => ['Foundation & plinth', 'Ground floor', ...Array.from({ length: floors - 1 }, (_, i) => 'Floor ' + (i + 1))]
 export const categories = ['Footprint expansion', 'Plot encroachment', 'Excess height', 'Extra floor', 'Setback deficiency']
 
 export function seed(db, insert, createUser) {

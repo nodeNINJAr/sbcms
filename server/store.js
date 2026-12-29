@@ -5,7 +5,7 @@ import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { seed } from './demo.js'
 
 export const collections = ['permits','plans','progress','inspections','evidence','cases','analyses','integrations','audit']
-const storedCollections = [...collections, 'exceptions']
+const storedCollections = [...collections, 'exceptions', 'evidence_folders']
 export const roles = ['Administrator','Inspector','Viewer']
 
 export function openStore(directory, { serviceMode = false, administrator } = {}) {

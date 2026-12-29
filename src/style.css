@@ -236,6 +236,15 @@ input[type=checkbox],input[type=range]{accent-color:#087d62}
 .record-detail p{margin:5px 0 10px;color:var(--muted)}
 .record-detail .details{padding:0}
 .evidence-grid{padding:0 15px 15px;display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}
+.evidence-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:10px;padding:0 15px 15px}
+.evidence-folder{display:flex;align-items:center;gap:10px;min-width:0;padding:10px;text-align:left;border:1px solid var(--line);border-radius:9px;background:#fbfdfe;color:inherit}
+.evidence-folder:hover{background:#f0f8f5;border-color:#83bfae}
+.evidence-folder .task-icon{width:36px;height:36px}
+.evidence-folder strong,.evidence-folder small{display:block;overflow-wrap:anywhere}
+.evidence-folder small{color:var(--muted)}
+.evidence-folder>svg:last-child{margin-left:auto;flex:none;color:var(--muted)}
+.evidence-photo-link,.evidence-move{display:block}
+.evidence-move{margin-top:5px}
 .evidence-item{overflow:hidden;border:1px solid var(--line);border-radius:8px}
 .evidence-item img,.evidence-item video,.document-preview{width:100%;height:148px;object-fit:cover;background:#edf6f1}
 .document-preview{display:grid;place-items:center;color:#087c60}
@@ -246,8 +255,9 @@ input[type=checkbox],input[type=range]{accent-color:#087d62}
 .notice{background:#eff8f4;color:#32574e;border:1px solid #d8ebe2;border-radius:7px;margin:0 15px 12px;padding:8px 10px;font-size:12px}
 .notice.bottom-gap{margin:0 0 16px}
 .large-number{font-size:30px}
-.progress-track{margin:8px 0;background:#e7eef1;border-radius:20px;overflow:hidden;height:11px}
-.progress-track i{display:block;height:100%;background:#0a9272}
+.progress-overview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:14px;align-items:start}
+.construction-progress-meter{display:block;width:100%;height:10px;margin:8px 0 10px}
+@media(max-width:790px){.progress-overview{grid-template-columns:minmax(0,1fr)}}
 .spatial-numbers{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;padding:12px 15px}
 .spatial-numbers div{border:1px solid var(--line);background:#f7fafb;border-radius:7px;padding:8px}
 .spatial-numbers small{display:block;color:var(--muted);font-size:10px}
@@ -272,6 +282,15 @@ input[type=checkbox],input[type=range]{accent-color:#087d62}
 .image-divider{position:absolute;inset:0 auto 0 50%;width:2px;background:white;display:grid;place-items:center}
 .image-divider i{font-style:normal;color:#087a60;background:#fff;border-radius:50%;width:36px;height:36px;display:grid;place-items:center;transform:translateX(-50%);font-size:20px}
 .image-slider{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize}
+.image-zoom-controls,.image-divider-control{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-bottom:9px}
+.image-zoom-controls output{min-width:2.8em;text-align:center;font-weight:750;font-variant-numeric:tabular-nums}
+.image-zoom-controls small{color:var(--muted)}
+.image-divider-control{max-width:600px;font-size:12px;font-weight:700}
+.image-divider-control input{flex:1;min-width:100px;accent-color:var(--green)}
+.imagery.archive-frame{width:min(100%,600px);height:auto;aspect-ratio:1}
+.imagery-zoomed{cursor:grab;touch-action:none;user-select:none}
+.imagery-zoomed:active{cursor:grabbing}
+.archive-frame.imagery-zoomed img{image-rendering:pixelated}
 .imagery:focus-within{outline:2px solid #0a9272;outline-offset:2px}
 .imagery-workspace{scroll-margin-top:80px}
 .satellite-workspace-tabs{width:max-content;max-width:100%;margin-bottom:14px}
@@ -292,9 +311,7 @@ input[type=checkbox],input[type=range]{accent-color:#087d62}
 .satellite-capture select{max-width:100%;text-overflow:ellipsis}
 .satellite-capture p,.satellite-note{color:var(--muted);font-size:12px}
 .satellite-note{margin-top:6px}
-.satellite-image{position:relative;margin:0 0 10px;width:min(100%,435px);background:#162b33;border-radius:8px;overflow:hidden}
-.satellite-image img{display:block;width:100%;aspect-ratio:1;object-fit:contain}
-.satellite-centre{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:15px;height:15px;border:2px solid #fff;border-radius:100%;box-shadow:0 0 0 2px #087d62;pointer-events:none}
+.satellite-centre{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%) scale(var(--inverse-image-zoom,1));width:15px;height:15px;border:2px solid #fff;border-radius:100%;box-shadow:0 0 0 2px #087d62;pointer-events:none}
 .satellite-preview .imagery-pad{padding-inline:0}
 .satellite-error{display:grid;gap:6px;color:#9b2f31}
 @media(max-width:970px){.satellite-calendar-layout{grid-template-columns:minmax(0,1fr)}}
@@ -482,7 +499,14 @@ progress::-moz-progress-bar{background:#137e68;border-radius:30px}
 .survey-review-notes{white-space:pre-wrap}
 .report-visit-evidence{margin:8px 0;break-inside:avoid}
 .visit-checklist{display:grid;gap:4px;margin:10px 0}
-.visit-checklist>div{display:flex;justify-content:space-between;align-items:center;gap:9px;border-bottom:1px solid #e2eeea;padding:4px 1px;font-size:11px}
+.visit-finding{border-bottom:1px solid #e2eeea;padding:5px 1px;font-size:12px;overflow-wrap:anywhere}
+.visit-finding>div:first-child{display:flex;justify-content:space-between;align-items:flex-start;gap:9px}
+.visit-finding .attachment-links{margin:5px 0}
+.stage-checklist{display:grid;min-width:0;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+.stage-checklist legend{font-weight:750}
+.stage-checklist>small{color:var(--muted)}
+.stage-check{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+@media(max-width:570px){.stage-check{grid-template-columns:minmax(0,1fr)}}
 .review-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
 .review-panel{min-width:0;padding:12px;background:#fff;border:1px solid #e2eeea;border-radius:8px;overflow-wrap:anywhere}
 .review-panel h4,.review-comparison h4{margin:0 0 6px}
@@ -541,3 +565,4 @@ progress::-moz-progress-bar{background:#137e68;border-radius:30px}
 .gis-grid code,.plot-inspector-grid code{font-size:11px;background:#eef3f6;padding:1px 4px;border-radius:4px}
 @media(max-width:900px){.plot-inspector-grid{grid-template-columns:1fr}}
 @media(max-width:790px){.inspection-deep-link .visit-panel{grid-row:1}}
+.satellite-workspace-tabs,.height-inputs{flex-wrap:wrap}.height-inputs{margin:16px 0}.height-inputs input{width:100%}
