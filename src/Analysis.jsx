@@ -6,6 +6,8 @@ import BuildingMap, { MapLegend } from './Map'
 import DroneVideoComparison from './DroneVideoComparison'
 import HeightMonitoring from './HeightMonitoring'
 import { ImageZoomControls, useImageZoom } from './ImageZoom'
+import SatelliteSiteOverlay from './SatelliteSiteOverlay'
+import { archiveImageSource, locateImageSite } from './satelliteGrid'
 import { activityFindings } from '../shared/constructionMonitoring'
 
 const HeightEstimate = lazy(() => import('./HeightEstimate'))
@@ -128,7 +130,7 @@ function CaptureImage({ capture }) {
     : <img src={capture.url} alt={capture.label} draggable={false} onError={() => setFailed(true)}/>
 }
 
-function Imagery({ captures, zoomable = false, archiveZoom }) {
+function Imagery({ captures, zoomable = false, archiveZoom, archiveSite }) {
   const [split, setSplit] = useState(50)
   const [view, setView] = useState(captures.length === 2 ? 'swipe' : 'current')
   const localZoom = useImageZoom()
@@ -136,11 +138,13 @@ function Imagery({ captures, zoomable = false, archiveZoom }) {
   const before = captures.length === 2 ? captures[0] : null
   const current = captures.at(-1)
   const layers = view === 'side' ? captures : [current]
-  const viewportClass = 'imagery' + (archiveZoom ? ' archive-frame' : '') + (zoom?.scale > 1 ? ' imagery-zoomed' : '')
+  const drawing = archiveSite && locateImageSite(archiveSite.building, archiveSite.extent)
+  const viewportClass = 'imagery' + (archiveSite ? ' archive-frame' : '') + (zoom?.scale > 1 ? ' imagery-zoomed' : '')
   const renderLayer = capture => <div className="imagery-layer" style={zoom?.style}>
     <CaptureImage capture={capture}/>
-    {archiveZoom && <span aria-hidden="true" className="satellite-centre"/>}
   </div>
+  const renderSite = () => drawing && <SatelliteSiteOverlay drawing={drawing}
+    label={archiveSite.extent ? 'Building ' + archiveSite.building.id : 'Saved project location'} scale={zoom?.scale ?? 1} style={zoom?.style}/>
   const divider = <input className={zoom ? 'image-slider-control' : 'image-slider'} type="range" min="0" max="100"
     value={split} onChange={event => setSplit(Number(event.target.value))} aria-label="Before and after image comparison"/>
   return <div className="imagery-pad">
@@ -158,14 +162,19 @@ function Imagery({ captures, zoomable = false, archiveZoom }) {
       <div className="imagery-layer" style={{ clipPath: 'inset(0 0 0 ' + split + '%)' }}>{renderLayer(current)}</div>
       <span className="image-time left">{before.label}</span><span className="image-time right">{current.label}</span>
       <div className="image-divider" style={{ left: split + '%' }} aria-hidden="true"><i>↔</i></div>
+      {renderSite()}
       {!zoom && divider}
     </div> : <div className={view === 'side' ? 'imagery-pair' : undefined}>
       {layers.map(capture => <figure className={viewportClass} key={capture.url} {...zoom?.viewport}>
         {renderLayer(capture)}
+        {renderSite()}
         <figcaption className="image-time left">{capture.label}</figcaption>
       </figure>)}
     </div>}
     {zoom && view === 'swipe' && <label className="image-divider-control"><span>Swipe divider</span>{divider}</label>}
+    {drawing?.outlines.length > 0 && <div className="satellite-outline-legend" aria-label="Recorded building outlines">
+      {drawing.outlines.map(({ kind }) => <span key={kind}><i className={kind}/>{kind === 'approved' ? 'Approved footprint' : 'Observed footprint'}</span>)}
+    </div>}
   </div>
 }
 
@@ -193,6 +202,7 @@ function ImageryWorkspace({ type, dossier, record }) {
   const surveyImage = useMemo(() => uploaded && !video && record.extent && showSurveyImage
     ? { extent: record.extent, url: evidenceUrl(currentId) } : null, [uploaded, video, record, currentId, showSurveyImage])
   const footprint = uploaded ? record.footprint : analysis
+  const archiveSite = uploaded && type === 'satellite' && record.source === archiveImageSource ? { building, extent: record.extent } : null
   const title = video ? 'Drone Video Comparison' : type === 'drone' ? 'Drone Imagery' : 'Imagery Comparison'
 
   return <>
@@ -203,7 +213,7 @@ function ImageryWorkspace({ type, dossier, record }) {
       {uploaded && <a className="button small" href={evidenceUrl(currentId) + '?download=1'}><Download size={14}/> {video ? 'Current video' : 'Download current image'}</a>}
     </div>}>
       {!uploaded && <div className="notice">These sample images are shared across demo sites. Upload captures for this building to begin a site-specific review.</div>}
-      {video ? <DroneVideoComparison captures={captures}/> : <Imagery captures={captures} zoomable={type === 'satellite'}/>}
+      {video ? <DroneVideoComparison captures={captures}/> : <Imagery captures={captures} zoomable={type === 'satellite'} archiveSite={archiveSite}/>}
       {uploaded && record.notes && <div className="survey-notes"><h3>Review notes</h3><p>{record.notes}</p></div>}
     </Card>
     <Card className="section-gap" title="Recorded Site Measurements"
@@ -278,7 +288,8 @@ export function AnalysisService({ module, dossier, query }) {
     </Suspense></div>}
     {showHeight ? null : showCalendar ? <Suspense fallback={<Loading/>}>
       <SatelliteCalendar building={building} progress={progress} aerial={showAerial} onAerial={() => setView('aerial')}
-        renderImagery={(captures, zoom) => <Imagery key={captures.map(capture => capture.id).join(':')} captures={captures} archiveZoom={zoom}/>}
+        renderImagery={(captures, zoom, extent) => <Imagery key={captures.map(capture => capture.id).join(':')} captures={captures}
+          archiveZoom={zoom} archiveSite={{ building, extent }}/>}
         onSaved={id => { setSelectedId(id); setView(null) }}/>
     </Suspense> : <>
     {error && <p className="error" role="alert">{error}</p>}

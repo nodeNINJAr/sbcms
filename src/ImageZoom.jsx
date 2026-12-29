@@ -51,10 +51,7 @@ export function useImageZoom() {
   return {
     scale, changeZoom, canZoomIn: camera.step < scales.length - 1, reset: () => setCamera(initialCamera),
     viewport,
-    style: {
-      transform: `translate(${camera.x * 100}%, ${camera.y * 100}%) scale(${scale})`,
-      '--inverse-image-zoom': 1 / scale
-    }
+    style: { transform: `translate(${camera.x * 100}%, ${camera.y * 100}%) scale(${scale})` }
   }
 }
 

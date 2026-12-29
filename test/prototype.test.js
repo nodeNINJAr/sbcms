@@ -12,6 +12,7 @@ import { modelViewports } from '../src/modelScene.js'
 import { compareSiteHeights, completionStage, heightAboveGround } from '../shared/constructionMonitoring.js'
 import { checklistForStage, checklistVersion } from '../shared/inspectionChecklist.js'
 import { archiveMonthDays, archiveMonthRange, projectArchiveRange, shiftArchiveMonth } from '../src/sentinelArchive.js'
+import { archiveExtent, locateImageSite } from '../src/satelliteGrid.js'
 import { buildDemoMouzaPlots, buildDemoRsPlots, extractBoundaryInfo, findPlotAtPoint, parseImportedMouzaGeoJSON, sqmToDecimal, sqmToKatha } from '../src/rajukQuery.js'
 
 test('Mouza & Plot helpers normalize GeoJSON plots, demo records, area units and RAJUK boundaries', () => {
@@ -119,6 +120,18 @@ test('the satellite calendar clips searches to monitoring and completion dates',
   assert.equal(projectArchiveRange({ construction: 'Completed' }, [], date).end, null)
   assert.equal(shiftArchiveMonth('2026-12', 1), '2027-01')
   assert.equal(archiveMonthDays('2024-02').count, 29)
+})
+
+test('satellite overlays place the building pin and footprints on the capture’s own grid', () => {
+  const building = { lat: 23.813, lng: 90.426, geometry: sampleGeometries(90.426, 23.813, 2) }
+  const extent = archiveExtent(building)
+  const drawing = locateImageSite(building, extent)
+  assert.deepEqual(drawing.point.map(Math.round), [500, 500])
+  assert.deepEqual(drawing.outlines.map(outline => outline.kind), ['approved', 'observed'])
+  const shifted = locateImageSite({ ...building, lng: (extent.east + building.lng) / 2 }, extent)
+  assert.deepEqual(shifted.point.map(Math.round), [750, 500])
+  assert.equal(locateImageSite({ ...building, lat: extent.north + 0.01 }, extent).point, null)
+  assert.deepEqual(locateImageSite(building), { point: [500, 500], outlines: [] })
 })
 
 test('height comparisons account for the uncertainty in both observations', () => {

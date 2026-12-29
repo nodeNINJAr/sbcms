@@ -1,11 +1,10 @@
 import proj4 from 'proj4'
+import { archiveExtent, archiveImageSize as outputSize } from './satelliteGrid.js'
 
 const catalog = 'https://earth-search.aws.element84.com/v1'
 const collection = 'sentinel-2-c1-l2a'
 const rasterOrigin = 'https://e84-earth-search-sentinel-data.s3.us-west-2.amazonaws.com'
 const earliestDate = '2015-06-01'
-const pixelSize = 10
-const outputSize = 256
 
 export const sentinelSource = 'https://registry.opendata.aws/sentinel-2-l2a-cogs/'
 
@@ -80,16 +79,17 @@ export async function renderArchiveScene(scene, { lat, lng }, signal) {
   const [west, , , north] = image.getBoundingBox()
   const [stepX, stepY] = image.getResolution().map(Math.abs)
   const projection = proj4('EPSG:4326', '+proj=utm +zone=' + scene.zone + (scene.south ? ' +south' : '') + ' +datum=WGS84 +units=m')
-  const latStep = pixelSize / 110574
-  const lngStep = pixelSize / (111320 * Math.cos(lat * Math.PI / 180))
+  const extent = archiveExtent({ lat, lng })
+  const latStep = (extent.north - extent.south) / outputSize
+  const lngStep = (extent.east - extent.west) / outputSize
   const sourceWidth = image.getWidth()
   const sourceHeight = image.getHeight()
   const points = new Int32Array(outputSize * outputSize * 2).fill(-1)
   let minX = sourceWidth, minY = sourceHeight, maxX = -1, maxY = -1
   for (let row = 0; row < outputSize; row++) {
-    const y = lat + (outputSize / 2 - row - 0.5) * latStep
+    const y = extent.north - (row + 0.5) * latStep
     for (let col = 0; col < outputSize; col++) {
-      const x = lng + (col + 0.5 - outputSize / 2) * lngStep
+      const x = extent.west + (col + 0.5) * lngStep
       const [easting, northing] = projection.forward([x, y])
       const sx = Math.floor((easting - west) / stepX)
       const sy = Math.floor((north - northing) / stepY)
@@ -124,5 +124,5 @@ export async function renderArchiveScene(scene, { lat, lng }, signal) {
   context.putImageData(frame, 0, 0)
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('The satellite preview could not be prepared.')
-  return { scene, blob, url: canvas.toDataURL('image/png') }
+  return { scene, extent, blob, url: canvas.toDataURL('image/png') }
 }

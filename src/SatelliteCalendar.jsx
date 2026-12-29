@@ -4,6 +4,7 @@ import { BuildingLink, Card, Empty, Loading, Select, dateLabel, format, today, u
 import { archiveMonthDays, archiveMonthRange, findArchiveScenes, projectArchiveRange, renderArchiveScene, sentinelSource, shiftArchiveMonth } from './sentinelArchive'
 import { activityFindings } from '../shared/constructionMonitoring'
 import { useImageZoom } from './ImageZoom'
+import { archiveImageSource } from './satelliteGrid'
 import BuildingMap, { MapLegend } from './Map'
 
 const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -60,7 +61,8 @@ export default function SatelliteCalendar({ building, progress, renderImagery, o
   const scene = dayScenes.find(item => item.id === requestedScene) || dayScenes[0]
   const preview = previewResult?.sceneId === scene?.id ? previewResult?.preview : null
   const imageError = previewResult?.sceneId === scene?.id ? previewResult?.error : null
-  const pair = baseline && preview && baseline.scene.date < preview.scene.date ? [baseline, preview] : null
+  const pair = baseline && preview && baseline.scene.date < preview.scene.date &&
+    Object.keys(preview.extent).every(key => preview.extent[key] === baseline.extent[key]) ? [baseline, preview] : null
   const pairKey = pair?.map(item => item.scene.id).join(':')
   const finding = assessment && assessment.key === pairKey ? assessment.finding : 'Inconclusive'
 
@@ -92,7 +94,8 @@ export default function SatelliteCalendar({ building, progress, renderImagery, o
       fields.append('baselineDate', before.scene.date)
       fields.append('captureDate', after.scene.date)
       fields.append('activityFinding', finding)
-      fields.append('source', 'Copernicus Sentinel-2 L2A via Element 84 Earth Search')
+      fields.append('source', archiveImageSource)
+      Object.entries(after.extent).forEach(([name, value]) => fields.append(name, value))
       fields.append('notes', 'Contains modified Copernicus Sentinel data (' + [...new Set(pair.map(item => item.scene.date.slice(0, 4)))].join(', ') + '). Baseline: ' + before.scene.id + ' (' + cloudLabel(before.scene) + '). Current: ' + after.scene.id + ' (' + cloudLabel(after.scene) + '). True-color site crops use a shared 10 m grid.')
       const result = await save('/buildings/' + id + '/analyses/satellite/imagery', 'POST', fields, 'Satellite comparison saved')
       onSaved(result.id)
@@ -160,7 +163,7 @@ export default function SatelliteCalendar({ building, progress, renderImagery, o
           {imageError ? <p className="error" role="alert">{imageError}</p> : !preview ? <Loading/>
             : renderImagery((pair || [preview]).map((item, index) => ({
               id: item.scene.id, label: imageLabel(pair && index === 0 ? 'Baseline' : 'Current', item), url: item.url
-            })), zoom)}
+            })), zoom, preview.extent)}
           {pair && <label className="field">
             <span>Visual activity assessment</span>
             <Select value={finding} onChange={event => setAssessment({ key: pairKey, finding: event.target.value })} options={activityFindings}/>
@@ -174,7 +177,7 @@ export default function SatelliteCalendar({ building, progress, renderImagery, o
           </div>
           {baseline && <p className="satellite-note">Baseline: {dateLabel(baseline.scene.date)}{!pair && ' · Select a later capture to compare.'}</p>}
           {saveError && <p className="error" role="alert">{saveError}</p>}
-          <p className="satellite-note">The marker shows the project location. Zoom magnifies the original 10 m pixels. Use drone imagery for roof or floor detail.</p>
+          <p className="satellite-note">The marker shows the registered building location. Outlines come from the building record. Use the detailed aerial view for rooftop detail.</p>
           <p className="satellite-note">Contains modified Copernicus Sentinel data ({[...new Set([baseline?.scene.date.slice(0, 4), scene.date.slice(0, 4)].filter(Boolean))].join(', ')}).</p>
         </>}
         {!scene && currentResults?.scenes && <Empty>Select another month or adjust the cloud filter to find a capture.</Empty>}

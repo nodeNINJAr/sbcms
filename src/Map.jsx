@@ -58,7 +58,7 @@ export default function BuildingMap({
   const [inspecting, setInspecting] = useState(false)
   const [rsInspecting, setRsInspecting] = useState(false)
   const [points, setPoints] = useState([])
-  const [show, setShow] = useState({ markers: !technical, plot: true, approved: true, observed: true, outside: true, encroachment: true })
+  const [show, setShow] = useState({ markers: aerial || !technical, plot: true, approved: true, observed: true, outside: true, encroachment: true })
   const [rajuk, setRajuk] = useState(defaultRajuk)
   const [rajukOpacity, setRajukOpacity] = useState(0.65)
   const [rajukRsView, setRajukRsView] = useState(false)
@@ -165,17 +165,24 @@ export default function BuildingMap({
         }
         return container
       }
-      if (show.markers) L.marker([building.lat, building.lng], {
-        interactive: !mapToolActive, keyboard: !mapToolActive,
-        title: building.name, icon: L.divIcon({ className: 'building-marker', html: '<span style="background:' + color + '"></span>', iconSize: [22, 22], iconAnchor: [11, 11] })
-      }).bindPopup(popup).addTo(group)
+      if (show.markers) {
+        const marker = L.marker([building.lat, building.lng], {
+          interactive: !mapToolActive, keyboard: !mapToolActive,
+          title: building.name, icon: L.divIcon({ className: 'building-marker', html: '<span style="background:' + color + '"></span>', iconSize: [22, 22], iconAnchor: [11, 11] })
+        }).bindPopup(popup).addTo(group)
+        if (aerial && building.id === selected?.id) {
+          const label = document.createElement('span')
+          label.textContent = 'Building ' + building.id
+          marker.bindTooltip(label, { permanent: true, direction: 'top', offset: [0, -10] })
+        }
+      }
       if (!compact && showFootprints) Object.entries({ ...building.geometry, outside: technical ? analysis?.outside : null, encroachment: technical ? analysis?.encroachment : null }).forEach(([key, geometry]) => {
         if (!show[key] || !geometry) return
         const stroke = technical || key === 'plot' ? tones[key] : color
         L.geoJSON(geometry, { interactive: !mapToolActive, style: { color: stroke, weight: key === 'plot' ? 2 : 2.5, dashArray: key === 'plot' ? '6 4' : undefined, fillOpacity: key === 'plot' ? .03 : key === 'outside' || key === 'encroachment' ? .55 : .22 } }).bindPopup(popup).addTo(group)
       })
     })
-  }, [buildings, selected, show, technical, analysis, compact, mapToolActive, showDossierLinks, rajukRsView, showFootprints])
+  }, [buildings, selected, show, technical, analysis, compact, mapToolActive, showDossierLinks, rajukRsView, showFootprints, aerial])
 
   // Sync optional RAJUK Masterplan / DAP cached tile overlays.
   useEffect(() => {
